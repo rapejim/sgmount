@@ -1,0 +1,9 @@
+.git
+.github
+.gitignore
+.dockerignore
+.env
+cache/
+bin/
+*.md
+Makefile

@@ -1,0 +1,53 @@
+version: '3.8'
+
+services:
+  # ============================================================================
+  # Servicio de Montaje FUSE de Telegram
+  # ============================================================================
+  sgmount:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: sgmount
+    restart: unless-stopped
+    env_file:
+      - .env
+    cap_add:
+      - SYS_ADMIN
+    devices:
+      - /dev/fuse:/dev/fuse
+    security_opt:
+      - apparmor:unconfined
+    volumes:
+      # Montaje del sistema de archivos con propagación rshared hacia el host
+      - type: bind
+        source: /mnt/media/telegram
+        target: /mnt/telegram
+        bind:
+          propagation: rshared
+      # Directorio de persistencia para caché de metadatos y chunks temporales
+      - ./cache:/cache
+
+  # ============================================================================
+  # Servidor Plex Media Server (consumidor del contenido montado)
+  # ============================================================================
+  plex:
+    image: lscr.io/linuxserver/plex:latest
+    container_name: plex
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/Madrid
+      - VERSION=docker
+    volumes:
+      - ./plex/config:/config
+      # El volumen se monta como rslave para recibir las actualizaciones de FUSE
+      - type: bind
+        source: /mnt/media/telegram
+        target: /media/telegram
+        bind:
+          propagation: rslave
+    depends_on:
+      - sgmount

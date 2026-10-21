@@ -1,0 +1,162 @@
+# sgmount: Montaje FUSE de Telegram para Plex Media Server
+
+`sgmount` es una aplicación contenerizada en Docker escrita en **Go** que monta un sistema de archivos virtual **FUSE** reflejando la estructura de temas (*forum topics*) de un supergrupo de Telegram.
+
+Cada tema del chat se proyecta como una carpeta en el sistema de archivos, y dentro se exponen los archivos multimedia (`*.mkv`, `.mp4`, etc.) subidos a ese tema. Los archivos se transmiten **bajo demanda por bloques (chunks)** directamente desde los servidores de Telegram mediante el protocolo MTProto, permitiendo que aplicaciones como **Plex Media Server**, **Jellyfin** o **VLC** puedan reproducir contenido y hacer avance rápido (*seeking*) sin necesidad de descargar el archivo completo previamente.
+
+---
+
+## Características Principales
+
+- 📁 **Estructura automática en árbol:** Cada tema del foro de Telegram es una carpeta con sus respectivos archivos `.mkv`.
+- ⚡ **Streaming por Chunks MTProto:** Soporte para lecturas aleatorias (*seeking* / `io.ReaderAt`) optimizado para reproductores multimedia.
+- 🚀 **Buffer LRU & Caché de Metadatos:** Almacenamiento local de cabeceras de vídeo y metadatos para acelerar los análisis de `ffprobe` del escáner de Plex y evitar peticiones repetitivas a Telegram.
+- 🛡️ **Prevención de `FLOOD_WAIT`:** Polling periódico espaciado y limitador de velocidad (*throttling*) entre consultas.
+- 👥 **Autenticación Dual (Bot Token / User Session):**
+  - Soporte de **Bot Token** (hasta 2 GB por archivo, despliegue inmediato sin intervención).
+  - Soporte de **User Session** (hasta 4 GB con cuentas Telegram Premium y velocidades prioritarias).
+  - Precedencia automática para User Session cuando ambas credenciales están configuradas.
+- 🚫 **Filtros de Exclusión flexibles:** Excluye temas por ID o por Nombre mediante expresiones separadas por comas.
+- 🐳 **Contenerizado para ARM64 y AMD64:** Diseñado para funcionar en Raspberry Pi, servidores ARM, NAS (Synology, QNAP, Unraid) y servidores Linux x86_64.
+- 🔄 **Compartición FUSE entre Contenedores:** Preparado con propagación de volumen `rshared` / `rslave` para Plex.
+
+---
+
+## Requisitos Previos
+
+1. **Credenciales de Telegram API:**
+   - Accede a [my.telegram.org](https://my.telegram.org) con tu número de teléfono.
+   - Ve a **API Development Tools** y crea una aplicación para obtener tu `api_id` y `api_hash`.
+2. **Método de Autenticación:**
+   - **Opción A (Bot):** Crea un bot con `@BotFather` para obtener el `BOT_TOKEN`. Recuerda hacer al bot Administrador de tu supergrupo o desactivar el *Group Privacy* (`/setprivacy` -> `Disable`).
+   - **Opción B (Usuario):** Genera tu `TELEGRAM_STRING_SESSION` ejecutando `make auth` (o mediante el contenedor con `docker run`).
+3. **ID del Supergrupo:**
+   - El ID numérico del foro/supergrupo donde están los temas (normalmente con formato `-100XXXXXXXXXX`).
+
+---
+
+## Configuración (.env)
+
+Copia el archivo de ejemplo y ajusta tus credenciales:
+
+```bash
+cp .env.example .env
+nano .env
+```
+
+### Tabla de Variables de Entorno
+
+| Variable | Por Defecto | Descripción |
+| :--- | :--- | :--- |
+| `MOUNT_PATH` | `/mnt/telegram` | Ruta interna donde se monta el sistema de archivos FUSE. |
+| `CACHE_DIR` | `/cache` | Ruta para guardar metadatos JSON y caché temporal. |
+| `CACHE_SIZE_MB` | `1024` | Tamaño máximo en MB de la caché de chunks en memoria. |
+| `TELEGRAM_API_ID` | *(Requerido)* | ID de aplicación obtenido en my.telegram.org. |
+| `TELEGRAM_API_HASH` | *(Requerido)* | Hash de aplicación obtenido en my.telegram.org. |
+| `TELEGRAM_AUTH_MODE` | `auto` | Modo de conexión: `auto`, `session` o `bot`. |
+| `TELEGRAM_BOT_TOKEN` | *Opcional* | Token de bot generado con @BotFather (límite 2 GB). |
+| `TELEGRAM_STRING_SESSION` | *Opcional* | Cadena de sesión de usuario (soporta hasta 4 GB). |
+| `TELEGRAM_CHAT_ID` | *(Requerido)* | ID del supergrupo / foro de Telegram (ej: `-1001234567890`). |
+| `EXCLUDE_TOPIC_IDS` | *Vacío* | IDs numéricos de temas a excluir separados por comas (ej: `1,2`). |
+| `EXCLUDE_TOPIC_NAMES` | *Vacío* | Nombres de temas a excluir (ej: `General,Normas,Spam`). |
+| `INCLUDE_EXTENSIONS` | `.mkv` | Extensiones permitidas separadas por comas (ej: `.mkv,.mp4`). |
+| `POLL_INTERVAL_MINUTES` | `30` | Minutos entre comprobaciones periódicas de nuevos archivos. |
+| `CHUNK_SIZE_KB` | `1024` | Tamaño de bloque MTProto (1024 KB = 1 MB). |
+| `PREFETCH_CHUNKS` | `4` | Chunks contiguos a precargar en lecturas secuenciales. |
+
+---
+
+## Despliegue con Docker Compose (Plex + sgmount)
+
+El archivo `docker-compose.yml` incluido configura tanto `sgmount` como `Plex Media Server`:
+
+```yaml
+version: '3.8'
+
+services:
+  sgmount:
+    build: .
+    container_name: sgmount
+    restart: unless-stopped
+    env_file: .env
+    cap_add:
+      - SYS_ADMIN
+    devices:
+      - /dev/fuse:/dev/fuse
+    security_opt:
+      - apparmor:unconfined
+    volumes:
+      # Propagación bidireccional rshared obligatoria para FUSE
+      - type: bind
+        source: /mnt/media/telegram
+        target: /mnt/telegram
+        bind:
+          propagation: rshared
+      - ./cache:/cache
+
+  plex:
+    image: lscr.io/linuxserver/plex:latest
+    container_name: plex
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Europe/Madrid
+      - VERSION=docker
+    volumes:
+      - ./plex/config:/config
+      # Recibe el montaje FUSE del host con propagación rslave
+      - type: bind
+        source: /mnt/media/telegram
+        target: /media/telegram
+        bind:
+          propagation: rslave
+    depends_on:
+      - sgmount
+```
+
+### Pasos para iniciar:
+
+1. **Crear el directorio en el host:**
+   ```bash
+   sudo mkdir -p /mnt/media/telegram
+   sudo chown -R 1000:1000 /mnt/media/telegram
+   ```
+2. **Iniciar los contenedores:**
+   ```bash
+   docker compose up -d
+   ```
+3. **Comprobar los logs:**
+   ```bash
+   docker compose logs -f sgmount
+   ```
+
+---
+
+## Generación de `TELEGRAM_STRING_SESSION` (Sesión de Usuario)
+
+Si deseas utilizar tu cuenta de usuario (para reproducir archivos de hasta 4 GB y obtener velocidades de descarga prioritarias):
+
+1. Configura tus variables `TELEGRAM_API_ID` y `TELEGRAM_API_HASH` en el `.env`.
+2. Ejecuta el generador interactivo:
+   ```bash
+   make auth
+   # O si usas docker:
+   # docker run -it --rm -v $(pwd)/.env:/app/.env --entrypoint /usr/local/bin/auth sgmount
+   ```
+3. Introduce tu número de teléfono con prefijo internacional (`+34...`), el código recibido y tu contraseña 2FA (si la tienes activa).
+4. El programa imprimirá la cadena `TELEGRAM_STRING_SESSION=...`. Cópiala directamente en tu `.env`.
+
+---
+
+## Configuración en Plex Media Server
+
+Una vez los contenedores estén corriendo:
+1. Accede al panel web de Plex (`http://IP-DE-TU-SERVIDOR:32400/web`).
+2. Añade una nueva biblioteca de tipo **Películas** o **Series de TV**.
+3. Selecciona la carpeta de contenido: `/media/telegram`.
+4. Observarás que cada tema del chat de Telegram aparece como una subcarpeta con sus archivos `.mkv`.
+5. **Recomendación para el escáner de Plex:**
+   - En la configuración de la biblioteca de Plex, desactiva la opción *"Actualizar mi biblioteca periódicamente"* a intervalos muy agresivos (ej. cada 15 minutos).
+   - `sgmount` ya almacena en caché las cabeceras analizadas por `ffprobe`, pero realizar escaneos completos innecesarios consume ancho de banda de Telegram.

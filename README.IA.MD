@@ -1,0 +1,200 @@
+# README.IA.MD - Manual Técnico de Arquitectura y Desarrollo para Agentes IA
+
+Este documento contiene las directrices de ingeniería, arquitectura, dependencias y consideraciones críticas necesarias para que cualquier **Agente de IA** (o desarrollador) pueda mantener, refactorizar, extender o depurar el proyecto **`sgmount`**.
+
+---
+
+## 1. Visión y Propósito del Proyecto
+
+`sgmount` es un puente entre el protocolo MTProto de Telegram y el sistema de archivos virtual POSIX (vía FUSE en Linux), diseñado específicamente para servir bibliotecas multimedia a servidores como **Plex Media Server** o **Jellyfin**.
+
+### El Flujo de Datos
+```mermaid
+flowchart LR
+    subgraph Telegram["Telegram Cloud (MTProto)"]
+        Chat[Supergrupo con Temas]
+        Doc[Mensajes con Documentos .mkv]
+    end
+
+    subgraph sgmount["Contenedor sgmount (Go)"]
+        TGClient[telegram.Client (gotd)]
+        Poll[Polling Ticker & Sync]
+        Meta[(MetadataStore)]
+        ChunkCache[(MemoryChunkCache LRU)]
+        Stream[stream.FileReader]
+        FUSEFS[internal/fuse RootNode/TopicNode/FileNode]
+    end
+
+    subgraph Host["Host Linux /dev/fuse"]
+        MountPoint["/mnt/media/telegram (rshared)"]
+    end
+
+    subgraph PlexContainer["Contenedor Plex Media Server"]
+        PlexMount["/media/telegram (rslave)"]
+        Scanner["ffprobe / Media Analyzer"]
+        Player["Video Player / Direct Stream"]
+    end
+
+    Chat --> Poll
+    Doc -. MTProto Chunks .-> TGClient
+    Poll --> Meta
+    TGClient --> ChunkCache
+    ChunkCache --> Stream
+    Stream --> FUSEFS
+    FUSEFS --> MountPoint
+    MountPoint --> PlexMount
+    PlexMount --> Scanner
+    PlexMount --> Player
+```
+
+---
+
+## 2. Mapa del Código Fuente y Responsabilidades
+
+```
+sgmount/
+├── cmd/
+│   ├── sgmount/main.go        # Entrypoint principal: arranque de logger, carga de config,
+│   │                          # conexión inicial, cold-start scan, montaje FUSE,
+│   │                          # loop de polling y graceful shutdown (SIGINT/SIGTERM).
+│   └── auth/main.go           # CLI interactivo: flujo de login MTProto (phone + SMS/app + 2FA)
+│                              # para exportar TELEGRAM_STRING_SESSION en Base64.
+├── internal/
+│   ├── model/model.go         # Entidades del dominio: Topic, FileItem, AuthMode, FileLocationInput.
+│   ├── config/config.go       # Parsing y validación estricta de variables de entorno.
+│   │   └── config_test.go     # Tests unitarios de exclusión de temas, extensiones y modos de auth.
+│   ├── cache/cache.go         # Capa de almacenamiento: MemoryChunkCache (LRU de bloques) y
+│   │   │                      # MetadataStore (árbol temas/archivos con persistencia JSON).
+│   │   └── cache_test.go      # Tests de desalojo LRU y serialización/deserialización atómica.
+│   ├── stream/reader.go       # Implementación de io.ReaderAt: mapeo de offsets arbitrarios a chunks
+│   │   │                      # de 1MB, deduplicación de descargas concurrentes y prefetcher.
+│   │   └── reader_test.go     # Tests de solapamiento de límites de chunks, EOF y simulación.
+│   ├── telegram/client.go     # Adaptador MTProto sobre gotd/td: autenticación bot/usuario,
+│   │                          # resolución de peer, escaneo de temas y descarga upload.getFile.
+│   └── fuse/fs.go             # Adaptador FUSE con go-fuse/v2: RootNode (carpetas de temas),
+│                              # TopicNode (ficheros .mkv), FileNode y FileHandle (ReadAt).
+├── Dockerfile                 # Multi-stage build (golang:1.22-alpine -> alpine:3.20 con fuse3).
+├── docker-compose.yml         # Despliegue listo para producción con sgmount + Plex.
+└── Makefile                   # Tareas estándar: build, test, auth, docker-build, up, down.
+```
+
+---
+
+## 3. Principios Críticos de Telegram MTProto y Manejo de API
+
+### 3.1. Autenticación y Precedencia
+1. **Doble soporte:** La aplicación acepta tanto `TELEGRAM_STRING_SESSION` como `TELEGRAM_BOT_TOKEN`.
+2. **Precedencia:** Si ambas variables existen en el entorno, **prevalece siempre `TELEGRAM_STRING_SESSION`**, a menos que el usuario defina `TELEGRAM_AUTH_MODE=bot`.
+3. **Límite de tamaño:**
+   - Bot Token: **Máximo 2 GB** por archivo.
+   - User Session normal: **Máximo 2 GB**.
+   - User Session Premium: **Hasta 4 GB** por archivo.
+4. **Privacidad de Bots:** Si se usa Bot Token, el bot **debe** tener desactivado el modo de privacidad en `@BotFather` o ser administrador del grupo; de lo contrario `MessagesGetReplies` / `MessagesGetHistory` devolverá listas vacías de mensajes de otros usuarios.
+
+### 3.2. Chunks y Descargas (`upload.getFile`)
+- Telegram MTProto exige que los bloques solicitados mediante `upload.getFile` cumplan las siguientes restricciones:
+  1. El parámetro `offset` debe ser **estrictamente múltiplo del tamaño del chunk**.
+  2. El parámetro `limit` (tamaño de chunk) debe ser múltiplo de `4 KB` (4096 bytes) y típicamente una potencia de 2: `128 KB`, `512 KB` o `1024 KB` (`1 MB`).
+  3. El tamaño máximo por petición estándar de `upload.getFile` es `1024 KB` (1 MB). No configures `CHUNK_SIZE_KB` a valores mayores de 1024.
+
+### 3.3. Expiración de `FileReference`
+> [!IMPORTANT]
+> Telegram invalida periódicamente los `FileReference` por motivos de seguridad (normalmente tras varias horas o días). Si `upload.getFile` devuelve el error RPC `FILE_REFERENCE_EXPIRED`:
+> - Se debe solicitar de nuevo el mensaje específico (`MessagesGetMessages`) utilizando el `MessageID` y `TopicID` almacenados en `model.FileItem`.
+> - Extraer el nuevo `FileReference` del documento actualizado y guardarlo en el `MetadataStore`.
+> - Reintentar la descarga del bloque.
+
+### 3.4. Mitigación de `FLOOD_WAIT`
+- Si la API responde con un error con el prefijo `FLOOD_WAIT_X`, la aplicación debe extraer `X` (segundos), registrar un log de advertencia y pausar la goroutine correspondiente mediante `time.Sleep` o un canal de temporización antes de reintentar.
+- Durante el escaneo de temas, se incluye un retardo intencional (`time.Sleep(100ms - 200ms)`) entre cada tema para mantener un tráfico respetuoso con la cuota de Telegram.
+
+---
+
+## 4. Particularidades del Sistema de Archivos FUSE (`go-fuse`)
+
+### 4.1. Por qué `go-fuse` (Hanwen) en Go puro
+- `github.com/hanwen/go-fuse/v2` se comunica directamente con `/dev/fuse` a través de llamadas al sistema del kernel de Linux, lo que permite compilar con **`CGO_ENABLED=0`** generando un binario 100% estático sin depender de `libfuse.so` en el runtime de compilación.
+
+### 4.2. Atributos y Permisos
+- Las carpetas virtuales tienen modo `fuse.S_IFDIR | 0755`.
+- Los archivos `.mkv` tienen modo `fuse.S_IFREG | 0444` (solo lectura). No se implementan métodos de escritura (`Write`, `Create`, `Unlink`) porque Telegram es una fuente de solo lectura.
+- `AllowOther: true` en `fuse.MountOptions` es **obligatorio**. Si no se activa, el usuario `1000:1000` del contenedor de Plex recibirá errores de `Permission Denied` (EACCES) aunque el archivo tenga permisos `0444`.
+- En Linux, para que `AllowOther` funcione, `/etc/fuse.conf` debe contener la directiva `user_allow_other`. Esto está configurado en el `Dockerfile`.
+
+### 4.3. Desmontaje en Caso de Cierre Abrupto
+- Si el proceso Go muere inesperadamente sin ejecutar `server.Unmount()`, el punto de montaje en el host quedará bloqueado con el error: `Transport endpoint is not connected`.
+- Para recuperarlo manualmente en el host:
+  ```bash
+  sudo fusermount3 -u /mnt/media/telegram || sudo umount -l /mnt/media/telegram
+  ```
+
+---
+
+## 5. El Escáner de Plex y Estrategia de Caché
+
+### 5.1. Qué hace Plex (`ffprobe`)
+Cuando Plex indexa un archivo:
+1. Lee los **primeros 2 a 5 MB**: Aquí se encuentra el encabezado EBML de Matroska (.mkv), la pista de vídeo, pistas de audio (AC3, DTS, TrueHD) y subtítulos.
+2. Hace un `seek` directo a los **últimos 1 a 2 MB**: En los contenedores MKV bien formados, la tabla de índices (*Cues*) suele residir al final del archivo para permitir el salto rápido en la línea de tiempo.
+3. Si la caché responde rápidamente a estas dos peticiones sin descargar todo el cuerpo del archivo, el escaneo de una película de 10 GB tarda menos de 1 segundo.
+
+### 5.2. Jerarquía de Caché
+- **Nivel 1: Metadatos (`MetadataStore`)**
+  - Mantiene en RAM la lista de temas y archivos para que llamadas como `ls`, `stat` y `readdir` tengan latencia cero y no consulten a Telegram.
+  - Se vuelca atómicamente a `metadata.json` en `CACHE_DIR` para que los reinicios del contenedor sean instantáneos (*warm start*).
+- **Nivel 2: Chunks (`MemoryChunkCache`)**
+  - Estructura LRU basada en un mapa concurrente y una lista doblemente enlazada (`container/list`).
+  - Límite de memoria controlado por `CACHE_SIZE_MB`.
+  - La sincronización mediante `sync.Mutex` y deduplicación por canal (*single-flight*) evita que dos lecturas simultáneas de Plex del mismo chunk provoquen dos descargas duplicadas en paralelo.
+
+---
+
+## 6. Configuración de Docker y Propagación de Volúmenes
+
+Para compartir un sistema de archivos FUSE entre múltiples contenedores Docker en Linux:
+
+1. **Privilegios en el contenedor `sgmount`:**
+   ```yaml
+   cap_add:
+     - SYS_ADMIN
+   devices:
+     - /dev/fuse:/dev/fuse
+   security_opt:
+     - apparmor:unconfined
+   ```
+2. **Propagación `rshared` en `sgmount`:**
+   El volumen montado por FUSE debe propagarse hacia el host del sistema. Esto se define con:
+   ```yaml
+   volumes:
+     - type: bind
+       source: /mnt/media/telegram
+       target: /mnt/telegram
+       bind:
+         propagation: rshared
+   ```
+3. **Propagación `rslave` en `plex`:**
+   El contenedor consumidor (Plex) debe recibir los montajes y desmontajes del host:
+   ```yaml
+   volumes:
+     - type: bind
+       source: /mnt/media/telegram
+       target: /media/telegram
+       bind:
+         propagation: rslave
+   ```
+
+---
+
+## 7. Roadmap de Mejoras y Extensiones Futuras
+
+Si un agente futuro desea expandir las capacidades de `sgmount`, aquí están las áreas de evolución diseñadas para encajar limpiamente en la arquitectura:
+
+1. **Soporte de Eventos en Tiempo Real (MTProto Updates):**
+   - Actualmente se utiliza *Cold Start* + *Polling*.
+   - Se puede registrar un despachador de eventos `telegram.UpdateHandler` en `internal/telegram/client.go` para capturar `tg.UpdateNewChannelMessage` y añadir archivos al vuelo sin esperar al siguiente ciclo de polling.
+2. **Caché Tier 2 en Disco Persistente:**
+   - Para instalaciones con discos NVMe o SSD rápidos, extender `cache.MemoryChunkCache` con un almacenamiento en disco (`CACHE_DIR/chunks/file_id_part.bin`) que conserve los primeros y últimos chunks de forma permanente.
+3. **Auto-renovación de `FileReference`:**
+   - Detectar `FILE_REFERENCE_EXPIRED` en `internal/telegram/client.go` e invocar automáticamente `MessagesGetMessages` para actualizar la referencia en el `FileItem` sin interrumpir la reproducción de Plex.
+4. **Múltiples Chats o Canales:**
+   - Ampliar `TELEGRAM_CHAT_ID` para aceptar una lista de IDs separados por comas, creando una carpeta de nivel superior para cada chat antes de los temas.

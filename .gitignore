@@ -1,0 +1,24 @@
+# Binarios
+/bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Entorno y credenciales
+.env
+*.session
+*.session-journal
+
+# Logs y cachés
+/cache/
+*.log
+.DS_Store
+Thumbs.db
+
+# IDEs
+.idea/
+.vscode/
+*.swp
+*~
