@@ -158,6 +158,9 @@ Una vez los contenedores estén corriendo:
 3. Selecciona la carpeta de contenido: `/media/telegram`.
 4. Observarás que cada tema del chat de Telegram aparece como una subcarpeta con sus archivos `.mkv`.
 5. **Recomendación para el escáner de Plex:**
+   - En la configuración de la biblioteca de Plex, desactiva la opción *"Actualizar mi biblioteca periódicamente"* a intervalos muy agresivos (ej. cada 15 minutos).
+   - `sgmount` ya almacena en caché las cabeceras analizadas por `ffprobe`, pero realizar escaneos completos innecesarios consume ancho de banda de Telegram y expone a posibles límites de peticiones (`FLOOD_WAIT`).
+
 ---
 
 ## Integración Continua y Publicación Automática (GitHub Actions)
