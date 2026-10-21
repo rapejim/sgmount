@@ -13,12 +13,11 @@ WORKDIR /app
 # Instalar dependencias necesarias de compilación
 RUN apk add --no-cache git ca-certificates
 
-# Copiar manifiestos de dependencias
-COPY go.mod go.sum* ./
-RUN go mod download || true
-
 # Copiar el código fuente completo
 COPY . .
+
+# Resolver dependencias y verificar sumas de comprobación
+RUN go mod tidy && go mod download
 
 # Compilar binarios estáticos para la arquitectura objetivo
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
