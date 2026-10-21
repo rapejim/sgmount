@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
+	"github.com/gotd/td/tg"
 )
 
 // TerminalAuth implementa los callbacks interactivos para login de usuario por consola.
@@ -30,13 +32,13 @@ func (t *TerminalAuth) Password(ctx context.Context) (string, error) {
 	return strings.TrimSpace(pass), nil
 }
 
-func (t *TerminalAuth) Code(ctx context.Context, sentCode *telegram.AuthSentCode) (string, error) {
+func (t *TerminalAuth) Code(ctx context.Context, sentCode *tg.AuthSentCode) (string, error) {
 	fmt.Print("Introduzca el código de verificación recibido por Telegram/SMS: ")
 	code, _ := t.reader.ReadString('\n')
 	return strings.TrimSpace(code), nil
 }
 
-func (t *TerminalAuth) AcceptTermsOfService(ctx context.Context, tos telegram.HelpTermsOfService) error {
+func (t *TerminalAuth) AcceptTermsOfService(ctx context.Context, tos tg.HelpTermsOfService) error {
 	return nil
 }
 
@@ -106,17 +108,14 @@ func main() {
 		fmt.Printf("¡Autenticación exitosa! Conectado como: %s %s (@%s, ID: %d)\n",
 			user.FirstName, user.LastName, user.Username, user.ID)
 
-		// Extraer datos de sesión serializados
+		// Extraer datos de sesión serializados en bytes
 		sessionData, err := storage.LoadSession(ctx)
 		if err != nil {
 			return fmt.Errorf("error extrayendo datos de sesión: %w", err)
 		}
 
-		encoder := session.CompatibleData{}
-		strSession, err := encoder.MarshalString(sessionData)
-		if err != nil {
-			return fmt.Errorf("error serializando cadena de sesión: %w", err)
-		}
+		// Codificar en Base64 estándar
+		strSession := base64.StdEncoding.EncodeToString(sessionData)
 
 		fmt.Println()
 		fmt.Println("----------------------------------------------------------------")

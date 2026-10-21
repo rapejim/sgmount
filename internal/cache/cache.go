@@ -131,7 +131,7 @@ func (s *MetadataStore) SetTopics(topics []*model.Topic) {
 
 // GetTopics devuelve una copia de todos los temas registrados.
 func (s *MetadataStore) GetTopics() []*model.Topic {
-	s.mu.RUnlock()
+	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	list := make([]*model.Topic, 0, len(s.topicsByID))

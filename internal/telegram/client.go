@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,7 +11,6 @@ import (
 
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
-	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/telegram/downloader"
 	"github.com/gotd/td/tg"
 
@@ -37,22 +37,18 @@ func NewClient(cfg *config.Config) *Client {
 
 // Start arranca la conexión MTProto, autentica (bot o sesión) e inicializa el peer del canal.
 func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) error) error {
-	opts := telegram.Options{
-		Logger: nil, // Usar logger por defecto o slog
-	}
+	opts := telegram.Options{}
 
 	authMethod := c.cfg.ActiveAuthMethod()
 
 	if authMethod == model.AuthModeSession && c.cfg.StringSession != "" {
-		// Inicializar almacenamiento de sesión con la clave proporcionada
-		storage := &session.StorageMemory{}
-		data := session.Data{}
-		decoder := session.CompatibleData{}
-		if err := decoder.UnmarshalString(c.cfg.StringSession, &data); err == nil {
-			_ = storage.StoreSession(ctx, data)
+		sessionBytes, err := base64.StdEncoding.DecodeString(c.cfg.StringSession)
+		if err == nil {
+			storage := &session.StorageMemory{}
+			_ = storage.StoreSession(ctx, sessionBytes)
 			opts.SessionStorage = storage
 		} else {
-			slog.Warn("No se pudo decodificar TELEGRAM_STRING_SESSION como formato nativo de sesión. Se intentará conexión estándar.", "err", err)
+			slog.Warn("No se pudo decodificar TELEGRAM_STRING_SESSION como Base64. Se intentará conexión estándar.", "err", err)
 		}
 	}
 
@@ -100,11 +96,6 @@ func (c *Client) authenticate(ctx context.Context) error {
 
 	if authMethod == model.AuthModeBot {
 		slog.Info("Autenticando con Bot Token...")
-		flow := auth.NewFlow(
-			auth.Constant(c.cfg.BotToken, "", auth.SendCodeOptions{}),
-			auth.SendCodeOptions{},
-		)
-		_ = flow // gotd tiene client.Auth().Bot directamente:
 		if _, err := c.client.Auth().Bot(ctx, c.cfg.BotToken); err != nil {
 			return fmt.Errorf("error al iniciar sesión con bot token: %w", err)
 		}
@@ -123,11 +114,9 @@ func (c *Client) authenticate(ctx context.Context) error {
 }
 
 func (c *Client) resolvePeer(ctx context.Context) error {
-	// Normalizar ID del canal/supergrupo
 	rawID := c.cfg.ChatID
 	var channelID int64
 	if rawID < 0 {
-		// Si viene con prefijo -100 (ej: -1001234567890 -> 1234567890)
 		strID := fmt.Sprintf("%d", rawID)
 		if strings.HasPrefix(strID, "-100") {
 			strID = strings.TrimPrefix(strID, "-100")
@@ -139,54 +128,53 @@ func (c *Client) resolvePeer(ctx context.Context) error {
 		channelID = rawID
 	}
 
-	// Obtener información del canal
+	// 1. Intentar consultar directamente el canal
 	chats, err := c.rawAPI.ChannelsGetChannels(ctx, []tg.InputChannelClass{
 		&tg.InputChannel{
 			ChannelID:  channelID,
 			AccessHash: 0,
 		},
 	})
-	if err != nil {
-		// Si falla por access hash = 0, intentar resolver a través de diálogo
-		dialogs, dErr := c.rawAPI.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{
-			Limit:      100,
-			OffsetPeer: &tg.InputPeerEmpty{},
-		})
-		if dErr == nil {
-			if slice, ok := dialogs.AsModified(); ok {
-				for _, chat := range slice.GetChats() {
-					if ch, ok := chat.AsChannel(); ok && ch.ID == channelID {
-						c.channel = &tg.InputChannel{
-							ChannelID:  ch.ID,
-							AccessHash: ch.AccessHash,
-						}
-						c.peer = &tg.InputPeerChannel{
-							ChannelID:  ch.ID,
-							AccessHash: ch.AccessHash,
-						}
-						return nil
+	if err == nil {
+		for _, chat := range chats.GetChats() {
+			if ch, ok := chat.(*tg.Channel); ok && ch.ID == channelID {
+				c.channel = &tg.InputChannel{
+					ChannelID:  ch.ID,
+					AccessHash: ch.AccessHash,
+				}
+				c.peer = &tg.InputPeerChannel{
+					ChannelID:  ch.ID,
+					AccessHash: ch.AccessHash,
+				}
+				return nil
+			}
+		}
+	}
+
+	// 2. Si falla con access hash 0, resolver a través de los diálogos
+	dialogs, dErr := c.rawAPI.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{
+		Limit:      100,
+		OffsetPeer: &tg.InputPeerEmpty{},
+	})
+	if dErr == nil {
+		if slice, ok := dialogs.AsModified(); ok {
+			for _, chat := range slice.GetChats() {
+				if ch, ok := chat.(*tg.Channel); ok && ch.ID == channelID {
+					c.channel = &tg.InputChannel{
+						ChannelID:  ch.ID,
+						AccessHash: ch.AccessHash,
 					}
+					c.peer = &tg.InputPeerChannel{
+						ChannelID:  ch.ID,
+						AccessHash: ch.AccessHash,
+					}
+					return nil
 				}
 			}
 		}
-		return fmt.Errorf("no se pudo resolver el supergrupo con ID %d: %w", c.cfg.ChatID, err)
 	}
 
-	if slice, ok := chats.AsModified(); ok && len(slice.GetChats()) > 0 {
-		if ch, ok := slice.GetChats()[0].AsChannel(); ok {
-			c.channel = &tg.InputChannel{
-				ChannelID:  ch.ID,
-				AccessHash: ch.AccessHash,
-			}
-			c.peer = &tg.InputPeerChannel{
-				ChannelID:  ch.ID,
-				AccessHash: ch.AccessHash,
-			}
-			return nil
-		}
-	}
-
-	return fmt.Errorf("el chat con ID %d no es un canal o supergrupo válido", c.cfg.ChatID)
+	return fmt.Errorf("no se pudo resolver el supergrupo con ID %d: asegúrese de que el bot/usuario pertenece al chat", c.cfg.ChatID)
 }
 
 // FetchTopics obtiene la lista de temas del foro del supergrupo.
@@ -195,17 +183,12 @@ func (c *Client) FetchTopics(ctx context.Context) ([]*model.Topic, error) {
 		return nil, errors.New("canal de Telegram no inicializado")
 	}
 
-	res, err := c.rawAPI.ChannelsGetForumTopics(ctx, &tg.ChannelsGetForumTopicsRequest{
+	topicsRes, err := c.rawAPI.ChannelsGetForumTopics(ctx, &tg.ChannelsGetForumTopicsRequest{
 		Channel: c.channel,
 		Limit:   100,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("error obteniendo temas de foro: %w", err)
-	}
-
-	topicsRes, ok := res.(*tg.MessagesForumTopics)
-	if !ok {
-		return nil, fmt.Errorf("respuesta de temas inesperada: %T", res)
 	}
 
 	var topics []*model.Topic
