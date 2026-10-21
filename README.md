@@ -158,5 +158,15 @@ Una vez los contenedores estén corriendo:
 3. Selecciona la carpeta de contenido: `/media/telegram`.
 4. Observarás que cada tema del chat de Telegram aparece como una subcarpeta con sus archivos `.mkv`.
 5. **Recomendación para el escáner de Plex:**
-   - En la configuración de la biblioteca de Plex, desactiva la opción *"Actualizar mi biblioteca periódicamente"* a intervalos muy agresivos (ej. cada 15 minutos).
-   - `sgmount` ya almacena en caché las cabeceras analizadas por `ffprobe`, pero realizar escaneos completos innecesarios consume ancho de banda de Telegram.
+---
+
+## Integración Continua y Publicación Automática (GitHub Actions)
+
+El proyecto incluye el workflow [docker-publish.yml](file:///.github/workflows/docker-publish.yml) que compila y publica automáticamente imágenes multi-arquitectura (`linux/amd64` y `linux/arm64`) en **Docker Hub** y **GitHub Container Registry (ghcr.io)** con cada push o tag de versión, enviando una notificación a Telegram al finalizar.
+
+### Secretos a configurar en el repositorio de GitHub:
+- `DOCKER_USERNAME`: Usuario de Docker Hub.
+- `DOCKER_PASSWORD`: Token de acceso de Docker Hub (PAT).
+- `TELEGRAM_TO`: ID de chat o usuario para recibir el informe de compilación.
+- `TELEGRAM_TOKEN`: Bot token de Telegram para enviar la notificación.
+
