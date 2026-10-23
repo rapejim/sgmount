@@ -101,17 +101,20 @@ func main() {
 	}()
 
 	// 7. Polling Periódico en Segundo Plano
-	ticker := time.NewTicker(cfg.PollInterval)
-	defer ticker.Stop()
+	pollTimer := time.NewTimer(cfg.PollInterval)
+	defer pollTimer.Stop()
 
 	go func() {
 		for {
 			select {
-			case <-ticker.C:
+			case <-pollTimer.C:
 				slog.Info("Ejecutando polling periódico de actualización...", "interval", cfg.PollInterval)
 				if err := syncTelegramData(ctx, tgClient, metaStore); err != nil {
 					slog.Error("Error en sincronización periódica", "err", err)
 				}
+				// El siguiente ciclo se programa al terminar la sincronización para
+				// evitar que un tick acumulado durante un FLOOD_WAIT la reinicie enseguida.
+				pollTimer.Reset(cfg.PollInterval)
 			case <-ctx.Done():
 				return
 			}
@@ -152,9 +155,27 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 		default:
 		}
 
-		files, err := client.FetchFilesInTopic(ctx, t.ID)
+		var files []*model.FileItem
+		for {
+			files, err = client.FetchFilesInTopic(ctx, t.ID)
+			if err == nil {
+				break
+			}
+			wait, isFloodWait := telegram.FloodWaitDuration(err)
+			if !isFloodWait {
+				slog.Warn("Fallo obteniendo archivos del tema", "topic_id", t.ID, "title", t.Title, "err", err)
+				break
+			}
+			wait += 5 * time.Second
+			slog.Warn("Telegram FLOOD_WAIT recibido; se reintentará el mismo tema", "topic_id", t.ID, "title", t.Title, "espera", wait)
+			select {
+			case <-time.After(wait):
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 		if err != nil {
-			slog.Warn("Fallo obteniendo archivos del tema", "topic_id", t.ID, "title", t.Title, "err", err)
 			continue
 		}
 
@@ -168,7 +189,11 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 		}
 
 		// Pausa de cortesía para evitar saturar rate limits de Telegram
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-time.After(200 * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 
 	// Actualización atómica: solo temas con al menos un archivo compatible

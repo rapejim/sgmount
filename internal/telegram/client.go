@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -213,6 +214,61 @@ func (c *Client) FetchTopics(ctx context.Context) ([]*model.Topic, error) {
 	return topics, nil
 }
 
+// FloodWaitDuration returns the server-requested delay when err is a Telegram
+// FLOOD_WAIT error. Other errors are deliberately not treated as rate limits.
+func FloodWaitDuration(err error) (time.Duration, bool) {
+	if err == nil {
+		return 0, false
+	}
+	const marker = "FLOOD_WAIT"
+	message := err.Error()
+	index := strings.Index(message, marker)
+	if index < 0 {
+		return 0, false
+	}
+	remainder := strings.TrimSpace(message[index+len(marker):])
+	if strings.HasPrefix(remainder, "_") {
+		remainder = remainder[1:]
+	} else if strings.HasPrefix(remainder, "(") {
+		remainder = remainder[1:]
+	} else {
+		return 0, false
+	}
+	seconds, scanErr := strconv.ParseInt(strings.TrimSpace(remainder), 10, 64)
+	if scanErr != nil || seconds < 0 {
+		// The parenthesized form has a trailing ')'; parse only the leading digits.
+		var value int64
+		if _, scanErr := fmt.Sscanf(remainder, "%d", &value); scanErr != nil || value < 0 {
+			return 0, false
+		}
+		seconds = value
+	}
+	return time.Duration(seconds) * time.Second, true
+}
+
+func retryFloodWait[T any](ctx context.Context, topicID int, operation func() (T, error)) (T, error) {
+	for {
+		result, err := operation()
+		if err == nil {
+			return result, nil
+		}
+		wait, isFloodWait := FloodWaitDuration(err)
+		if !isFloodWait {
+			return result, err
+		}
+		wait += 5 * time.Second
+		slog.Warn("Telegram FLOOD_WAIT recibido; se reintentará la misma petición", "topic_id", topicID, "espera", wait, "err", err)
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			var zero T
+			return zero, ctx.Err()
+		}
+	}
+}
+
 // FetchFilesInTopic escanea el historial de mensajes de un tema y extrae los archivos multimedia compatibles.
 func (c *Client) FetchFilesInTopic(ctx context.Context, topicID int) ([]*model.FileItem, error) {
 	if c.peer == nil {
@@ -225,18 +281,22 @@ func (c *Client) FetchFilesInTopic(ctx context.Context, topicID int) ([]*model.F
 
 	for {
 		// Obtener historial para el hilo del tema (reply_to_msg_id = topicID)
-		messagesRes, err := c.rawAPI.MessagesGetReplies(ctx, &tg.MessagesGetRepliesRequest{
-			Peer:     c.peer,
-			MsgID:    topicID,
-			OffsetID: offsetID,
-			Limit:    limit,
+		messagesRes, err := retryFloodWait(ctx, topicID, func() (tg.MessagesMessagesClass, error) {
+			return c.rawAPI.MessagesGetReplies(ctx, &tg.MessagesGetRepliesRequest{
+				Peer:     c.peer,
+				MsgID:    topicID,
+				OffsetID: offsetID,
+				Limit:    limit,
+			})
 		})
 		if err != nil {
 			// Si falla GetReplies, intentar GetHistory como fallback
-			historyRes, hErr := c.rawAPI.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
-				Peer:     c.peer,
-				OffsetID: offsetID,
-				Limit:    limit,
+			historyRes, hErr := retryFloodWait(ctx, topicID, func() (tg.MessagesMessagesClass, error) {
+				return c.rawAPI.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
+					Peer:     c.peer,
+					OffsetID: offsetID,
+					Limit:    limit,
+				})
 			})
 			if hErr != nil {
 				return nil, fmt.Errorf("error obteniendo mensajes para tema %d: %w", topicID, err)
@@ -341,16 +401,11 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		res, err := c.rawAPI.UploadGetFile(ctx, req)
 		if err != nil {
-			errStr := err.Error()
-			if strings.Contains(errStr, "FLOOD_WAIT_") {
-				var waitSec int
-				fmt.Sscanf(strings.TrimPrefix(errStr, "FLOOD_WAIT_"), "%d", &waitSec)
-				if waitSec <= 0 {
-					waitSec = 5
-				}
-				slog.Warn("Telegram FLOOD_WAIT recibido, pausando peticiones", "segundos", waitSec)
+			if wait, ok := FloodWaitDuration(err); ok {
+				wait += 5 * time.Second
+				slog.Warn("Telegram FLOOD_WAIT recibido, pausando peticiones", "espera", wait)
 				select {
-				case <-time.After(time.Duration(waitSec) * time.Second):
+				case <-time.After(wait):
 					continue
 				case <-ctx.Done():
 					return nil, ctx.Err()
