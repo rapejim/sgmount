@@ -12,6 +12,7 @@ import (
 	"github.com/rapejim/sgmount/internal/cache"
 	"github.com/rapejim/sgmount/internal/config"
 	fusefs "github.com/rapejim/sgmount/internal/fuse"
+	"github.com/rapejim/sgmount/internal/model"
 	"github.com/rapejim/sgmount/internal/telegram"
 )
 
@@ -138,10 +139,12 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 		return fmt.Errorf("fallo obteniendo temas: %w", err)
 	}
 
-	store.SetTopics(topics)
-	slog.Info("Temas sincronizados", "total_temas", len(topics))
+	slog.Info("Temas descubiertos en Telegram", "total_candidatos", len(topics))
 
+	validTopics := make([]*model.Topic, 0)
+	topicFilesMap := make(map[int][]*model.FileItem)
 	var totalFiles int
+
 	for _, t := range topics {
 		select {
 		case <-ctx.Done():
@@ -155,15 +158,22 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 			continue
 		}
 
-		store.SetFilesForTopic(t.ID, files)
-		totalFiles += len(files)
-		slog.Debug("Archivos sincronizados para tema", "topic", t.Title, "ficheros", len(files))
+		if len(files) > 0 {
+			validTopics = append(validTopics, t)
+			topicFilesMap[t.ID] = files
+			totalFiles += len(files)
+			slog.Debug("Tema sincronizado con archivos compatibles", "topic", t.Title, "ficheros", len(files))
+		} else {
+			slog.Debug("Tema omitido por no contener archivos compatibles con el filtro", "topic", t.Title, "id", t.ID)
+		}
 
 		// Pausa de cortesía para evitar saturar rate limits de Telegram
 		time.Sleep(200 * time.Millisecond)
 	}
 
-	slog.Info("Sincronización completada exitosamente", "total_archivos", totalFiles)
+	// Actualización atómica: solo temas con al menos un archivo compatible
+	store.SyncState(validTopics, topicFilesMap)
+	slog.Info("Sincronización completada exitosamente", "temas_con_contenido", len(validTopics), "total_archivos", totalFiles)
 	_ = store.SaveToDisk()
 	return nil
 }

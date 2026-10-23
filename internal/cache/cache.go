@@ -116,6 +116,30 @@ func NewMetadataStore(cacheDir string) *MetadataStore {
 	}
 }
 
+// SyncState actualiza atómicamente el estado de temas y sus archivos.
+// Excluye automáticamente cualquier tema que no contenga archivos compatibles.
+func (s *MetadataStore) SyncState(topics []*model.Topic, filesByTopic map[int][]*model.FileItem) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.topicsByID = make(map[int]*model.Topic)
+	s.topicsByName = make(map[string]*model.Topic)
+	s.filesByTopic = make(map[int][]*model.FileItem)
+	s.filesByID = make(map[int64]*model.FileItem)
+
+	for _, t := range topics {
+		files, ok := filesByTopic[t.ID]
+		if ok && len(files) > 0 {
+			s.topicsByID[t.ID] = t
+			s.topicsByName[t.Title] = t
+			s.filesByTopic[t.ID] = files
+			for _, f := range files {
+				s.filesByID[f.ID] = f
+			}
+		}
+	}
+}
+
 // SetTopics actualiza la lista de temas.
 func (s *MetadataStore) SetTopics(topics []*model.Topic) {
 	s.mu.Lock()
@@ -129,31 +153,53 @@ func (s *MetadataStore) SetTopics(topics []*model.Topic) {
 	}
 }
 
-// GetTopics devuelve una copia de todos los temas registrados.
+// GetTopics devuelve todos los temas registrados que contengan al menos un archivo compatible.
 func (s *MetadataStore) GetTopics() []*model.Topic {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	list := make([]*model.Topic, 0, len(s.topicsByID))
 	for _, t := range s.topicsByID {
-		list = append(list, t)
+		if len(s.filesByTopic[t.ID]) > 0 {
+			list = append(list, t)
+		}
 	}
 	return list
 }
 
-// GetTopicByName busca un tema por su título exacto.
+// GetTopicByName busca un tema por su título exacto, siempre que contenga al menos un archivo compatible.
 func (s *MetadataStore) GetTopicByName(name string) (*model.Topic, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	t, ok := s.topicsByName[name]
-	return t, ok
+	if !ok || len(s.filesByTopic[t.ID]) == 0 {
+		return nil, false
+	}
+	return t, true
 }
 
 // SetFilesForTopic asocia la lista de archivos a un tema concreto.
+// Si la lista está vacía, se elimina el tema del árbol de carpetas.
 func (s *MetadataStore) SetFilesForTopic(topicID int, files []*model.FileItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	// Limpiar referencias anteriores de este tema en filesByID
+	if prevFiles, ok := s.filesByTopic[topicID]; ok {
+		for _, pf := range prevFiles {
+			delete(s.filesByID, pf.ID)
+		}
+	}
+
+	if len(files) == 0 {
+		delete(s.filesByTopic, topicID)
+		if t, ok := s.topicsByID[topicID]; ok {
+			delete(s.topicsByID, topicID)
+			delete(s.topicsByName, t.Title)
+		}
+		return
+	}
 
 	s.filesByTopic[topicID] = files
 	for _, f := range files {
@@ -208,11 +254,15 @@ func (s *MetadataStore) SaveToDisk() error {
 
 	s.mu.RLock()
 	snap := metadataSnapshot{
-		Topics: make([]*model.Topic, 0, len(s.topicsByID)),
-		Files:  s.filesByTopic,
+		Topics: make([]*model.Topic, 0),
+		Files:  make(map[int][]*model.FileItem),
 	}
 	for _, t := range s.topicsByID {
-		snap.Topics = append(snap.Topics, t)
+		files := s.filesByTopic[t.ID]
+		if len(files) > 0 {
+			snap.Topics = append(snap.Topics, t)
+			snap.Files[t.ID] = files
+		}
 	}
 	s.mu.RUnlock()
 
@@ -253,17 +303,23 @@ func (s *MetadataStore) LoadFromDisk() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	s.topicsByID = make(map[int]*model.Topic)
+	s.topicsByName = make(map[string]*model.Topic)
+	s.filesByTopic = make(map[int][]*model.FileItem)
+	s.filesByID = make(map[int64]*model.FileItem)
+
 	for _, t := range snap.Topics {
-		s.topicsByID[t.ID] = t
-		s.topicsByName[t.Title] = t
-	}
-	for topicID, files := range snap.Files {
-		s.filesByTopic[topicID] = files
-		for _, f := range files {
-			s.filesByID[f.ID] = f
+		files, ok := snap.Files[t.ID]
+		if ok && len(files) > 0 {
+			s.topicsByID[t.ID] = t
+			s.topicsByName[t.Title] = t
+			s.filesByTopic[t.ID] = files
+			for _, f := range files {
+				s.filesByID[f.ID] = f
+			}
 		}
 	}
 
-	slog.Info("Metadatos cargados exitosamente desde caché local de disco", "temas", len(snap.Topics))
+	slog.Info("Metadatos cargados exitosamente desde caché local de disco", "temas_con_contenido", len(s.topicsByID))
 	return nil
 }

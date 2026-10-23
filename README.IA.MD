@@ -141,7 +141,8 @@ Cuando Plex indexa un archivo:
 ### 5.2. Jerarquía de Caché
 - **Nivel 1: Metadatos (`MetadataStore`)**
   - Mantiene en RAM la lista de temas y archivos para que llamadas como `ls`, `stat` y `readdir` tengan latencia cero y no consulten a Telegram.
-  - Se vuelca atómicamente a `metadata.json` en `CACHE_DIR` para que los reinicios del contenedor sean instantáneos (*warm start*).
+  - **Filtrado dinámico de temas vacíos:** `SyncState`, `GetTopics` y `GetTopicByName` omiten estrictamente cualquier tema que no contenga al menos un archivo compatible con el filtro de extensiones (`INCLUDE_EXTENSIONS`). Si un tema se queda sin archivos en un ciclo de polling posterior, se poda de inmediato del árbol en memoria y FUSE deja de listarlo (`ENOENT`).
+  - Se vuelca atómicamente a `metadata.json` en `CACHE_DIR` para que los reinicios del contenedor sean instantáneos (*warm start*), preservando únicamente temas con contenido.
 - **Nivel 2: Chunks (`MemoryChunkCache`)**
   - Estructura LRU basada en un mapa concurrente y una lista doblemente enlazada (`container/list`).
   - Límite de memoria controlado por `CACHE_SIZE_MB`.

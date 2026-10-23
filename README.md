@@ -8,7 +8,7 @@ Cada tema del chat se proyecta como una carpeta en el sistema de archivos, y den
 
 ## Características Principales
 
-- 📁 **Estructura automática en árbol:** Cada tema del foro de Telegram es una carpeta con sus respectivos archivos `.mkv`.
+- 📁 **Estructura automática en árbol:** Cada tema del foro de Telegram que contenga archivos multimedia compatibles se expone como una carpeta. Si un tema no contiene archivos compatibles con el filtro de extensiones, no se creará la carpeta (y si ya estaba creada, se eliminará automáticamente si se queda vacía).
 - ⚡ **Streaming por Chunks MTProto:** Soporte para lecturas aleatorias (*seeking* / `io.ReaderAt`) optimizado para reproductores multimedia.
 - 🚀 **Buffer LRU & Caché de Metadatos:** Almacenamiento local de cabeceras de vídeo y metadatos para acelerar los análisis de `ffprobe` del escáner de Plex y evitar peticiones repetitivas a Telegram.
 - 🛡️ **Prevención de `FLOOD_WAIT`:** Polling periódico espaciado y limitador de velocidad (*throttling*) entre consultas.

@@ -54,10 +54,21 @@ func TestMetadataStorePersistence(t *testing.T) {
 	}
 	store.SetTopics(topics)
 
+	// Solo asociamos archivo al tema 1 (el tema 2 no tiene archivos)
 	files := []*model.FileItem{
 		{ID: 999, MessageID: 10, TopicID: 1, FileName: "Avatar.mkv", FileSize: 1048576},
 	}
 	store.SetFilesForTopic(1, files)
+
+	// El tema 2 sin archivos NO debe aparecer en GetTopics
+	tListInitial := store.GetTopics()
+	if len(tListInitial) != 1 || tListInitial[0].Title != "Peliculas 4K" {
+		t.Fatalf("se esperaba solo 1 tema con contenido, obtenidos %d", len(tListInitial))
+	}
+
+	if _, ok := store.GetTopicByName("Series"); ok {
+		t.Fatal("el tema 'Series' sin archivos no debería ser accesible por nombre")
+	}
 
 	// Guardar a disco
 	if err := store.SaveToDisk(); err != nil {
@@ -74,13 +85,50 @@ func TestMetadataStorePersistence(t *testing.T) {
 		t.Fatalf("error cargando metadatos: %v", err)
 	}
 
+	// Solo debe recuperar el tema que tenía archivos
 	tList := store2.GetTopics()
-	if len(tList) != 2 {
-		t.Fatalf("se esperaban 2 temas recuperados, obtenidos %d", len(tList))
+	if len(tList) != 1 {
+		t.Fatalf("se esperaba 1 tema recuperado con contenido, obtenidos %d", len(tList))
 	}
 
 	f, ok := store2.GetFileByNameInTopic(1, "Avatar.mkv")
 	if !ok || f.FileSize != 1048576 {
 		t.Fatalf("no se recuperó archivo correctamente desde disco")
+	}
+}
+
+func TestMetadataStoreSyncStateAndPruning(t *testing.T) {
+	store := NewMetadataStore("")
+
+	t1 := &model.Topic{ID: 1, Title: "Pelis"}
+	t2 := &model.Topic{ID: 2, Title: "Vacio"}
+
+	f1 := &model.FileItem{ID: 101, TopicID: 1, FileName: "Matrix.mkv", FileSize: 2048}
+
+	// Sincronización inicial: t1 tiene archivos, t2 no tiene
+	filesMap := map[int][]*model.FileItem{
+		1: {f1},
+		2: {},
+	}
+	store.SyncState([]*model.Topic{t1, t2}, filesMap)
+
+	if len(store.GetTopics()) != 1 {
+		t.Fatalf("se esperaba solo 1 tema activo, obtenidos %d", len(store.GetTopics()))
+	}
+	if _, ok := store.GetTopicByName("Vacio"); ok {
+		t.Fatal("tema 'Vacio' no debería existir")
+	}
+
+	// Siguiente sincronización: ahora t1 se queda sin archivos
+	filesMapEmpty := map[int][]*model.FileItem{
+		1: {},
+	}
+	store.SyncState([]*model.Topic{t1}, filesMapEmpty)
+
+	if len(store.GetTopics()) != 0 {
+		t.Fatalf("el tema debía haberse eliminado al quedarse sin archivos, quedan %d", len(store.GetTopics()))
+	}
+	if _, ok := store.GetTopicByName("Pelis"); ok {
+		t.Fatal("el tema 'Pelis' no debería ser accesible tras vaciarse")
 	}
 }
