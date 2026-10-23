@@ -157,7 +157,7 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 
 		var files []*model.FileItem
 		for {
-			files, err = client.FetchFilesInTopic(ctx, t.ID)
+			files, err = client.FetchFilesInTopic(ctx, t.ID, t.Title)
 			if err == nil {
 				break
 			}
@@ -190,7 +190,7 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 
 		// Pausa de cortesía para evitar saturar rate limits de Telegram
 		select {
-		case <-time.After(200 * time.Millisecond):
+		case <-time.After(500 * time.Millisecond):
 		case <-ctx.Done():
 			return ctx.Err()
 		}

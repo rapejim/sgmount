@@ -246,7 +246,7 @@ func FloodWaitDuration(err error) (time.Duration, bool) {
 	return time.Duration(seconds) * time.Second, true
 }
 
-func retryFloodWait[T any](ctx context.Context, topicID int, operation func() (T, error)) (T, error) {
+func retryFloodWait[T any](ctx context.Context, topicID int, topicTitle string, operation func() (T, error)) (T, error) {
 	for {
 		result, err := operation()
 		if err == nil {
@@ -257,7 +257,7 @@ func retryFloodWait[T any](ctx context.Context, topicID int, operation func() (T
 			return result, err
 		}
 		wait += 5 * time.Second
-		slog.Warn("Telegram FLOOD_WAIT recibido; se reintentará la misma petición", "topic_id", topicID, "espera", wait, "err", err)
+		slog.Warn("Telegram FLOOD_WAIT recibido; se reintentará la misma petición", "topic_id", topicID, "title", topicTitle, "espera", wait)
 		timer := time.NewTimer(wait)
 		select {
 		case <-timer.C:
@@ -270,7 +270,7 @@ func retryFloodWait[T any](ctx context.Context, topicID int, operation func() (T
 }
 
 // FetchFilesInTopic escanea el historial de mensajes de un tema y extrae los archivos multimedia compatibles.
-func (c *Client) FetchFilesInTopic(ctx context.Context, topicID int) ([]*model.FileItem, error) {
+func (c *Client) FetchFilesInTopic(ctx context.Context, topicID int, topicTitle string) ([]*model.FileItem, error) {
 	if c.peer == nil {
 		return nil, errors.New("peer no configurado")
 	}
@@ -281,7 +281,7 @@ func (c *Client) FetchFilesInTopic(ctx context.Context, topicID int) ([]*model.F
 
 	for {
 		// Obtener historial para el hilo del tema (reply_to_msg_id = topicID)
-		messagesRes, err := retryFloodWait(ctx, topicID, func() (tg.MessagesMessagesClass, error) {
+		messagesRes, err := retryFloodWait(ctx, topicID, topicTitle, func() (tg.MessagesMessagesClass, error) {
 			return c.rawAPI.MessagesGetReplies(ctx, &tg.MessagesGetRepliesRequest{
 				Peer:     c.peer,
 				MsgID:    topicID,
@@ -291,7 +291,7 @@ func (c *Client) FetchFilesInTopic(ctx context.Context, topicID int) ([]*model.F
 		})
 		if err != nil {
 			// Si falla GetReplies, intentar GetHistory como fallback
-			historyRes, hErr := retryFloodWait(ctx, topicID, func() (tg.MessagesMessagesClass, error) {
+			historyRes, hErr := retryFloodWait(ctx, topicID, topicTitle, func() (tg.MessagesMessagesClass, error) {
 				return c.rawAPI.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
 					Peer:     c.peer,
 					OffsetID: offsetID,
@@ -375,7 +375,7 @@ func (c *Client) FetchFilesInTopic(ctx context.Context, topicID int) ([]*model.F
 		}
 
 		// Pequeña pausa de seguridad para no saturar rate limits
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(250 * time.Millisecond)
 	}
 
 	return files, nil
