@@ -184,30 +184,77 @@ func (c *Client) FetchTopics(ctx context.Context) ([]*model.Topic, error) {
 		return nil, errors.New("canal de Telegram no inicializado")
 	}
 
-	topicsRes, err := c.rawAPI.ChannelsGetForumTopics(ctx, &tg.ChannelsGetForumTopicsRequest{
-		Channel: c.channel,
-		Limit:   100,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("error obteniendo temas de foro: %w", err)
-	}
-
 	var topics []*model.Topic
-	for _, rawTopic := range topicsRes.Topics {
-		if t, ok := rawTopic.(*tg.ForumTopic); ok {
-			// Comprobar exclusiones configuradas
-			if c.cfg.IsTopicExcluded(t.ID, t.Title) {
-				slog.Debug("Tema excluido según configuración", "id", t.ID, "title", t.Title)
-				continue
-			}
+	// Telegram limita cada respuesta a 100 temas. El cursor está compuesto por
+	// el tema, su mensaje más reciente y la fecha de ese mensaje.
+	const pageSize = 100
+	offsetTopic, offsetID, offsetDate := 0, 0, 0
+	seenCursors := make(map[[3]int]struct{})
+	seenTopics := make(map[int]struct{})
+	for {
+		cursor := [3]int{offsetTopic, offsetID, offsetDate}
+		if _, exists := seenCursors[cursor]; exists {
+			return nil, fmt.Errorf("paginación de temas de foro estancada en cursor %v", cursor)
+		}
+		seenCursors[cursor] = struct{}{}
 
-			topics = append(topics, &model.Topic{
-				ID:        t.ID,
-				Title:     t.Title,
-				IconColor: t.IconColor,
-				CreatedAt: time.Unix(int64(t.Date), 0),
-				UpdatedAt: time.Unix(int64(t.Date), 0),
-			})
+		topicsRes, err := c.rawAPI.ChannelsGetForumTopics(ctx, &tg.ChannelsGetForumTopicsRequest{
+			Channel:     c.channel,
+			OffsetDate:  offsetDate,
+			OffsetID:    offsetID,
+			OffsetTopic: offsetTopic,
+			Limit:       pageSize,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("error obteniendo temas de foro (offset_topic=%d): %w", offsetTopic, err)
+		}
+		if len(topicsRes.Topics) == 0 {
+			break
+		}
+
+		var lastTopic *tg.ForumTopic
+		for _, rawTopic := range topicsRes.Topics {
+			if t, ok := rawTopic.(*tg.ForumTopic); ok {
+				lastTopic = t
+				if _, duplicate := seenTopics[t.ID]; duplicate {
+					continue
+				}
+				seenTopics[t.ID] = struct{}{}
+
+				// Comprobar exclusiones configuradas
+				if c.cfg.IsTopicExcluded(t.ID, t.Title) {
+					slog.Debug("Tema excluido según configuración", "id", t.ID, "title", t.Title)
+					continue
+				}
+
+				topics = append(topics, &model.Topic{
+					ID:        t.ID,
+					Title:     t.Title,
+					IconColor: t.IconColor,
+					CreatedAt: time.Unix(int64(t.Date), 0),
+					UpdatedAt: time.Unix(int64(t.Date), 0),
+				})
+			}
+		}
+		if lastTopic == nil {
+			break
+		}
+
+		// Busca la fecha del mensaje más reciente del último tema de la página.
+		// La API devuelve los mensajes referenciados por top_message junto a temas.
+		offsetTopic = lastTopic.ID
+		offsetID = lastTopic.TopMessage
+		offsetDate = lastTopic.Date
+		for _, rawMessage := range topicsRes.Messages {
+			if message, ok := rawMessage.(*tg.Message); ok && message.ID == lastTopic.TopMessage {
+				offsetDate = message.Date
+				break
+			}
+		}
+		// El servidor puede devolver menos de Limit aunque queden resultados;
+		// Count indica el total de temas para esta consulta.
+		if topicsRes.Count > 0 && len(seenTopics) >= topicsRes.Count {
+			break
 		}
 	}
 
