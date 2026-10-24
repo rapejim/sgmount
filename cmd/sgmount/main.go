@@ -182,7 +182,7 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 				slog.Warn("Fallo obteniendo archivos del tema", "topic_id", t.ID, "title", t.Title, "err", err)
 				break
 			}
-			wait += 5 * time.Second
+			wait += 1 * time.Second
 			slog.Warn("Telegram FLOOD_WAIT recibido; se reintentará el mismo tema", "topic_id", t.ID, "title", t.Title, "espera", wait)
 			select {
 			case <-time.After(wait):
@@ -206,7 +206,7 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 
 		// Pausa de cortesía para evitar saturar rate limits de Telegram
 		select {
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(600 * time.Millisecond):
 		case <-ctx.Done():
 			return ctx.Err()
 		}

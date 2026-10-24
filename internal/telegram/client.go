@@ -307,7 +307,7 @@ func retryFloodWait[T any](ctx context.Context, topicID int, topicTitle string, 
 		if !isFloodWait {
 			return result, err
 		}
-		wait += 5 * time.Second
+		wait += 1 * time.Second
 		slog.Warn("Telegram FLOOD_WAIT recibido; se reintentará la misma petición", "topic_id", topicID, "title", topicTitle, "espera", wait)
 		timer := time.NewTimer(wait)
 		select {
