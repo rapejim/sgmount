@@ -51,6 +51,7 @@ nano .env
 | `MOUNT_PATH` | `/mnt/telegram` | Ruta interna donde se monta el sistema de archivos FUSE. |
 | `CACHE_DIR` | `/cache` | Ruta para guardar metadatos JSON y caché temporal. |
 | `CACHE_SIZE_MB` | `1024` | Tamaño máximo en MB de la caché de chunks en memoria. |
+| `DISABLE_SUBFOLDERS_FOR_TOPICS` | `false` | Con `true`, omite la consulta de temas y coloca todos los archivos en la raíz del montaje. |
 | `TELEGRAM_API_ID` | *(Requerido)* | ID de aplicación obtenido en my.telegram.org. |
 | `TELEGRAM_API_HASH` | *(Requerido)* | Hash de aplicación obtenido en my.telegram.org. |
 | `TELEGRAM_AUTH_MODE` | `auto` | Modo de conexión: `auto`, `session` o `bot`. |

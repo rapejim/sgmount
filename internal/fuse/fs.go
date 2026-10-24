@@ -2,8 +2,10 @@ package fuse
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -19,11 +21,12 @@ import (
 // RootNode representa la raíz del sistema de archivos FUSE (/mnt/telegram).
 type RootNode struct {
 	gofuse.Inode
-	metaStore      *cache.MetadataStore
-	chunkCache     *cache.MemoryChunkCache
-	chunkSize      int
-	prefetchChunks int
-	fetcher        stream.ChunkFetcherFunc
+	metaStore         *cache.MetadataStore
+	chunkCache        *cache.MemoryChunkCache
+	chunkSize         int
+	prefetchChunks    int
+	fetcher           stream.ChunkFetcherFunc
+	disableSubfolders bool
 }
 
 // NewRootNode crea la raíz del sistema de archivos.
@@ -33,13 +36,15 @@ func NewRootNode(
 	chunkSize int,
 	prefetchChunks int,
 	fetcher stream.ChunkFetcherFunc,
+	disableSubfolders bool,
 ) *RootNode {
 	return &RootNode{
-		metaStore:      metaStore,
-		chunkCache:     chunkCache,
-		chunkSize:      chunkSize,
-		prefetchChunks: prefetchChunks,
-		fetcher:        fetcher,
+		metaStore:         metaStore,
+		chunkCache:        chunkCache,
+		chunkSize:         chunkSize,
+		prefetchChunks:    prefetchChunks,
+		fetcher:           fetcher,
+		disableSubfolders: disableSubfolders,
 	}
 }
 
@@ -48,6 +53,15 @@ var _ = (gofuse.NodeLookuper)((*RootNode)(nil))
 
 // Readdir lista todos los temas como carpetas en el directorio raíz.
 func (r *RootNode) Readdir(ctx context.Context) (gofuse.DirStream, syscall.Errno) {
+	if r.disableSubfolders {
+		files := rootFilesWithUniqueNames(r.metaStore.GetFilesAtRoot())
+		entries := make([]fuse.DirEntry, 0, len(files))
+		for _, file := range files {
+			entries = append(entries, fuse.DirEntry{Mode: fuse.S_IFREG, Name: file.FileName, Ino: uint64(file.ID)})
+		}
+		return gofuse.NewListDirStream(entries), 0
+	}
+
 	topics := r.metaStore.GetTopics()
 	entries := make([]fuse.DirEntry, 0, len(topics))
 
@@ -64,6 +78,15 @@ func (r *RootNode) Readdir(ctx context.Context) (gofuse.DirStream, syscall.Errno
 
 // Lookup busca una carpeta correspondiente al nombre de un tema.
 func (r *RootNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*gofuse.Inode, syscall.Errno) {
+	if r.disableSubfolders {
+		for _, file := range rootFilesWithUniqueNames(r.metaStore.GetFilesAtRoot()) {
+			if file.FileName == name {
+				return r.newFileInode(ctx, file, out)
+			}
+		}
+		return nil, syscall.ENOENT
+	}
+
 	topic, ok := r.metaStore.GetTopicByName(name)
 	if !ok {
 		return nil, syscall.ENOENT
@@ -87,6 +110,51 @@ func (r *RootNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) 
 	})
 
 	return ch, 0
+}
+
+func (r *RootNode) newFileInode(ctx context.Context, file *model.FileItem, out *fuse.EntryOut) (*gofuse.Inode, syscall.Errno) {
+	out.Mode = fuse.S_IFREG | 0444
+	out.Size = uint64(file.FileSize)
+	out.Ino = uint64(file.ID)
+	out.SetTimes(&file.Date, &file.Date, nil)
+	fileNode := r.newFileNode(file)
+	return r.NewInode(ctx, fileNode, gofuse.StableAttr{Mode: fuse.S_IFREG, Ino: uint64(file.ID)}), 0
+}
+
+func (r *RootNode) newFileNode(file *model.FileItem) *FileNode {
+	return &FileNode{
+		file: file, chunkSize: r.chunkSize, prefetchChunks: r.prefetchChunks,
+		chunkCache: r.chunkCache, fetcher: r.fetcher,
+	}
+}
+
+func rootFilesWithUniqueNames(files []*model.FileItem) []*model.FileItem {
+	counts := make(map[string]int, len(files))
+	for _, file := range files {
+		counts[file.FileName]++
+	}
+	result := make([]*model.FileItem, 0, len(files))
+	usedNames := make(map[string]bool, len(files))
+	for _, file := range files {
+		name := file.FileName
+		if counts[name] > 1 || usedNames[name] {
+			extension := filepath.Ext(name)
+			base := name[:len(name)-len(extension)]
+			name = fmt.Sprintf("%s (%d)%s", base, file.MessageID, extension)
+		}
+		for usedNames[name] {
+			name = fmt.Sprintf("%s (%d)%s", name[:len(name)-len(filepath.Ext(name))], file.MessageID, filepath.Ext(name))
+		}
+		usedNames[name] = true
+		if name == file.FileName {
+			result = append(result, file)
+			continue
+		}
+		visibleFile := *file
+		visibleFile.FileName = name
+		result = append(result, &visibleFile)
+	}
+	return result
 }
 
 // TopicNode representa una carpeta de tema de foro en Telegram.

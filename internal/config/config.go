@@ -17,9 +17,10 @@ import (
 // Config almacena toda la configuración de la aplicación obtenida desde variables de entorno.
 type Config struct {
 	// Rutas de FUSE y Caché
-	MountPath   string
-	CacheDir    string
-	CacheSizeMB int
+	MountPath                  string
+	CacheDir                   string
+	CacheSizeMB                int
+	DisableSubfoldersForTopics bool
 
 	// Credenciales de Telegram MTProto
 	APIID         int
@@ -43,17 +44,18 @@ type Config struct {
 // LoadFromEnv lee y valida las variables de entorno, asignando valores por defecto seguros.
 func LoadFromEnv() (*Config, error) {
 	cfg := &Config{
-		MountPath:         getEnvOrDefault("MOUNT_PATH", "/mnt/telegram"),
-		CacheDir:          getEnvOrDefault("CACHE_DIR", "/cache"),
-		CacheSizeMB:       getEnvAsInt("CACHE_SIZE_MB", 1024),
-		AuthMode:          model.AuthMode(strings.ToLower(getEnvOrDefault("TELEGRAM_AUTH_MODE", "auto"))),
-		BotToken:          strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")),
-		StringSession:     strings.TrimSpace(os.Getenv("TELEGRAM_STRING_SESSION")),
-		APIHash:           strings.TrimSpace(os.Getenv("TELEGRAM_API_HASH")),
-		ExcludeTopicIDs:   make(map[int]bool),
-		ExcludeTopicNames: make(map[string]bool),
-		IncludeExtensions: make(map[string]bool),
-		PrefetchChunks:    getEnvAsInt("PREFETCH_CHUNKS", 4),
+		MountPath:                  getEnvOrDefault("MOUNT_PATH", "/mnt/telegram"),
+		CacheDir:                   getEnvOrDefault("CACHE_DIR", "/cache"),
+		CacheSizeMB:                getEnvAsInt("CACHE_SIZE_MB", 1024),
+		DisableSubfoldersForTopics: getEnvAsBool("DISABLE_SUBFOLDERS_FOR_TOPICS", false),
+		AuthMode:                   model.AuthMode(strings.ToLower(getEnvOrDefault("TELEGRAM_AUTH_MODE", "auto"))),
+		BotToken:                   strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")),
+		StringSession:              strings.TrimSpace(os.Getenv("TELEGRAM_STRING_SESSION")),
+		APIHash:                    strings.TrimSpace(os.Getenv("TELEGRAM_API_HASH")),
+		ExcludeTopicIDs:            make(map[int]bool),
+		ExcludeTopicNames:          make(map[string]bool),
+		IncludeExtensions:          make(map[string]bool),
+		PrefetchChunks:             getEnvAsInt("PREFETCH_CHUNKS", 4),
 	}
 
 	// 1. Validar API_ID
@@ -205,6 +207,15 @@ func getEnvAsInt(key string, fallback int) int {
 	if val := strings.TrimSpace(os.Getenv(key)); val != "" {
 		if i, err := strconv.Atoi(val); err == nil {
 			return i
+		}
+	}
+	return fallback
+}
+
+func getEnvAsBool(key string, fallback bool) bool {
+	if val := strings.TrimSpace(os.Getenv(key)); val != "" {
+		if parsed, err := strconv.ParseBool(val); err == nil {
+			return parsed
 		}
 	}
 	return fallback
