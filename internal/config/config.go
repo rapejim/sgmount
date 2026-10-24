@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -166,6 +167,16 @@ func (c *Config) IsTopicExcluded(topicID int, topicName string) bool {
 func (c *Config) IsExtensionIncluded(fileName string) bool {
 	ext := strings.ToLower(filepath.Ext(fileName))
 	return c.IncludeExtensions[ext]
+}
+
+// IncludedExtensions returns configured extensions in stable order.
+func (c *Config) IncludedExtensions() []string {
+	extensions := make([]string, 0, len(c.IncludeExtensions))
+	for extension := range c.IncludeExtensions {
+		extensions = append(extensions, extension)
+	}
+	sort.Strings(extensions)
+	return extensions
 }
 
 // ActiveAuthMethod retorna el método efectivo que se usará para conectar con Telegram.
