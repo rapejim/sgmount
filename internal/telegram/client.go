@@ -189,6 +189,7 @@ func (c *Client) FetchTopics(ctx context.Context) ([]*model.Topic, error) {
 	// el tema, su mensaje más reciente y la fecha de ese mensaje.
 	const pageSize = 100
 	offsetTopic, offsetID, offsetDate := 0, 0, 0
+	page := 0
 	seenCursors := make(map[[3]int]struct{})
 	seenTopics := make(map[int]struct{})
 	for {
@@ -197,6 +198,7 @@ func (c *Client) FetchTopics(ctx context.Context) ([]*model.Topic, error) {
 			return nil, fmt.Errorf("paginación de temas de foro estancada en cursor %v", cursor)
 		}
 		seenCursors[cursor] = struct{}{}
+		slog.Info("Solicitando página de temas de Telegram", "pagina", page+1, "offset_topic", offsetTopic)
 
 		topicsRes, err := c.rawAPI.ChannelsGetForumTopics(ctx, &tg.ChannelsGetForumTopicsRequest{
 			Channel:     c.channel,
@@ -211,6 +213,7 @@ func (c *Client) FetchTopics(ctx context.Context) ([]*model.Topic, error) {
 		if len(topicsRes.Topics) == 0 {
 			break
 		}
+		page++
 
 		var lastTopic *tg.ForumTopic
 		for _, rawTopic := range topicsRes.Topics {
@@ -239,6 +242,7 @@ func (c *Client) FetchTopics(ctx context.Context) ([]*model.Topic, error) {
 		if lastTopic == nil {
 			break
 		}
+		slog.Info("Progreso de descubrimiento de temas", "pagina", page, "temas_descubiertos", len(seenTopics), "temas_en_pagina", len(topicsRes.Topics), "total_telegram", topicsRes.Count)
 
 		// Busca la fecha del mensaje más reciente del último tema de la página.
 		// La API devuelve los mensajes referenciados por top_message junto a temas.
@@ -449,8 +453,7 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 		res, err := c.rawAPI.UploadGetFile(ctx, req)
 		if err != nil {
 			if wait, ok := FloodWaitDuration(err); ok {
-				wait += 5 * time.Second
-				slog.Warn("Telegram FLOOD_WAIT recibido, pausando peticiones", "espera", wait)
+				slog.Warn("Telegram FLOOD_WAIT recibido, pausando peticiones", "file_name", file.FileName, "espera", wait)
 				select {
 				case <-time.After(wait):
 					continue

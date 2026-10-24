@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -37,11 +38,35 @@ func main() {
 	if err := metaStore.LoadFromDisk(); err != nil {
 		slog.Warn("No se pudo cargar la caché de metadatos previa", "err", err)
 	}
+	cachedTopics := len(metaStore.GetTopics())
 	chunkCache := cache.NewMemoryChunkCache(cfg.CacheSizeMB)
+	if cachedTopics > 0 {
+		slog.Info("Se reutilizarán los metadatos locales al iniciar", "temas_con_contenido", cachedTopics)
+	} else {
+		slog.Info("No hay temas en caché; el montaje se actualizará al completar la primera sincronización")
+	}
+
+	// Montar antes de conectar y sincronizar con Telegram. Si hay caché, FUSE
+	// sirve ese estado mientras la actualización de red se ejecuta en segundo plano.
+	tgClient := telegram.NewClient(cfg)
+	rootNode := fusefs.NewRootNode(
+		metaStore,
+		chunkCache,
+		cfg.ChunkSize,
+		cfg.PrefetchChunks,
+		tgClient.FetchChunk,
+	)
+	server, err := fusefs.Mount(cfg.MountPath, rootNode)
+	if err != nil {
+		slog.Error("Fallo al montar FUSE", "mount_path", cfg.MountPath, "err", err)
+		os.Exit(1)
+	}
+	defer func() {
+		slog.Info("Desmontando FUSE...")
+		_ = server.Unmount()
+	}()
 
 	// 4. Inicializar Cliente Telegram MTProto
-	tgClient := telegram.NewClient(cfg)
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -67,44 +92,30 @@ func main() {
 	select {
 	case <-readyChan:
 		slog.Info("Conexión con Telegram lista")
+	case <-ctx.Done():
+		slog.Error("Se canceló la conexión con Telegram antes de estar lista")
+		return
 	case <-time.After(30 * time.Second):
 		slog.Error("Tiempo de espera agotado conectando con Telegram")
-		os.Exit(1)
+		return
 	case <-sigChan:
 		slog.Info("Interrupción recibida antes de conectar")
 		return
 	}
 
-	// 5. Escaneo Inicial en Frío (Cold Start)
-	slog.Info("Ejecutando escaneo inicial de temas y archivos...")
-	if err := syncTelegramData(ctx, tgClient, metaStore); err != nil {
-		slog.Warn("Error durante escaneo inicial (se continuará con caché previa si existe)", "err", err)
-	}
-
-	// 6. Montar Sistema de Archivos FUSE
-	rootNode := fusefs.NewRootNode(
-		metaStore,
-		chunkCache,
-		cfg.ChunkSize,
-		cfg.PrefetchChunks,
-		tgClient.FetchChunk,
-	)
-
-	server, err := fusefs.Mount(cfg.MountPath, rootNode)
-	if err != nil {
-		slog.Error("Fallo al montar FUSE", "mount_path", cfg.MountPath, "err", err)
-		os.Exit(1)
-	}
-	defer func() {
-		slog.Info("Desmontando FUSE...")
-		_ = server.Unmount()
-	}()
-
-	// 7. Polling Periódico en Segundo Plano
-	pollTimer := time.NewTimer(cfg.PollInterval)
-	defer pollTimer.Stop()
-
+	// 5. Sincronización inicial y polling en segundo plano. El montaje ya está
+	// disponible, por lo que los datos de caché no esperan a este trabajo.
+	var syncWG sync.WaitGroup
+	syncWG.Add(1)
 	go func() {
+		defer syncWG.Done()
+		slog.Info("Ejecutando sincronización inicial de temas y archivos...")
+		if err := syncTelegramData(ctx, tgClient, metaStore); err != nil && ctx.Err() == nil {
+			slog.Warn("Error durante sincronización inicial", "err", err)
+		}
+
+		pollTimer := time.NewTimer(cfg.PollInterval)
+		defer pollTimer.Stop()
 		for {
 			select {
 			case <-pollTimer.C:
@@ -131,6 +142,9 @@ func main() {
 		slog.Info("Contexto finalizado")
 	}
 
+	cancel()
+	syncWG.Wait()
+
 	// Guardar estado final de metadatos a disco
 	_ = metaStore.SaveToDisk()
 	slog.Info("sgmount finalizado correctamente.")
@@ -147,13 +161,15 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 	validTopics := make([]*model.Topic, 0)
 	topicFilesMap := make(map[int][]*model.FileItem)
 	var totalFiles int
+	slog.Info("Iniciando procesamiento de temas", "total_temas", len(topics))
 
-	for _, t := range topics {
+	for i, t := range topics {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		default:
 		}
+		slog.Info("Procesando tema", "tema_numero", i+1, "total_temas", len(topics), "topic_id", t.ID, "title", t.Title)
 
 		var files []*model.FileItem
 		for {
