@@ -55,7 +55,7 @@ func LoadFromEnv() (*Config, error) {
 		ExcludeTopicIDs:            make(map[int]bool),
 		ExcludeTopicNames:          make(map[string]bool),
 		IncludeExtensions:          make(map[string]bool),
-		PrefetchChunks:             getEnvAsInt("PREFETCH_CHUNKS", 4),
+		PrefetchChunks:             getEnvAsInt("PREFETCH_CHUNKS", 8),
 	}
 
 	// 1. Validar API_ID

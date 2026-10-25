@@ -46,7 +46,7 @@ ENV MOUNT_PATH=/mnt/telegram \
     CACHE_SIZE_MB=1024 \
     POLL_INTERVAL_MINUTES=30 \
     CHUNK_SIZE_KB=1024 \
-    PREFETCH_CHUNKS=4
+    PREFETCH_CHUNKS=8
 
 VOLUME ["/mnt/telegram", "/cache"]
 

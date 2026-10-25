@@ -63,7 +63,7 @@ nano .env
 | `INCLUDE_EXTENSIONS` | `.mkv` | Extensiones permitidas separadas por comas (ej: `.mkv,.mp4`). |
 | `POLL_INTERVAL_MINUTES` | `30` | Minutos entre comprobaciones periódicas de nuevos archivos. |
 | `CHUNK_SIZE_KB` | `1024` | Tamaño de bloque MTProto (1024 KB = 1 MB). |
-| `PREFETCH_CHUNKS` | `4` | Chunks contiguos a precargar en lecturas secuenciales. |
+| `PREFETCH_CHUNKS` | `8` | Chunks contiguos a precargar en lecturas secuenciales. |
 
 ---
 
