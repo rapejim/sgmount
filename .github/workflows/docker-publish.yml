@@ -1,12 +1,23 @@
 name: Publish on Docker & ghcr.io
 
 on:
-  push:
+  workflow_run:
+    workflows:
+      - CI
+    types:
+      - completed
     branches:
       - main
+  push:
     tags:
       - 'v*.*.*'
   workflow_dispatch:
+    inputs:
+      skip_ci:
+        description: Saltar la comprobación de CI
+        required: false
+        default: false
+        type: boolean
 
 env:
   REGISTRY: ghcr.io
@@ -14,8 +25,38 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
-  build:
+  ci:
+    if: github.event_name == 'workflow_dispatch' && !inputs.skip_ci
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build
+        run: make build
+
+      - name: Test
+        run: make test
+
+  build:
+    needs: ci
+    runs-on: ubuntu-latest
+    # CI es obligatorio en main y en ejecuciones manuales, salvo que se marque skip_ci.
+    if: >-
+      always() && (
+        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+        (github.event_name == 'workflow_dispatch' && (inputs.skip_ci || needs.ci.result == 'success')) ||
+        github.event_name == 'push'
+      )
     permissions:
       contents: read
       packages: write
@@ -23,6 +64,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
