@@ -261,11 +261,8 @@ func (c *Client) FetchTopics(ctx context.Context) ([]*model.Topic, error) {
 				break
 			}
 		}
-		// El servidor puede devolver menos de Limit aunque queden resultados;
-		// Count indica el total de temas para esta consulta.
-		if topicsRes.Count > 0 && len(seenTopics) >= topicsRes.Count {
-			break
-		}
+		// Count no se usa como condición de fin: el servidor puede devolver un
+		// total aproximado. Se sigue paginando hasta recibir una página vacía.
 	}
 
 	return topics, nil
@@ -444,22 +441,91 @@ func (c *Client) SearchFilesByExtension(ctx context.Context, extension string) (
 	if c.peer == nil {
 		return nil, errors.New("peer no configurado")
 	}
+	files, err := c.searchFilesByDateRange(ctx, extension, 0, int(time.Now().Unix())+1)
+	if err != nil {
+		return nil, fmt.Errorf("error buscando documentos con extensión %s: %w", extension, err)
+	}
 
+	// Date ranges deliberately overlap by a few seconds at their boundaries.
+	// Deduplicate those boundary results by message ID.
+	seenMessages := make(map[int]struct{}, len(files))
+	uniqueFiles := make([]*model.FileItem, 0, len(files))
+	for _, file := range files {
+		if _, exists := seenMessages[file.MessageID]; exists {
+			continue
+		}
+		seenMessages[file.MessageID] = struct{}{}
+		uniqueFiles = append(uniqueFiles, file)
+	}
+	return uniqueFiles, nil
+}
+
+const (
+	searchPageSize        = 100
+	searchRangeSplitCount = 9000
+	minimumSearchDateSpan = 4
+)
+
+func (c *Client) searchFilesByDateRange(ctx context.Context, extension string, minDate, maxDate int) ([]*model.FileItem, error) {
+	count, hasCount, err := c.countSearchResults(ctx, extension, minDate, maxDate)
+	if err != nil {
+		return nil, err
+	}
+	if hasCount {
+		slog.Info("Contador de búsqueda de documentos", "extension", extension, "min_date", minDate, "max_date", maxDate, "resultados", count)
+	}
+	if hasCount && count >= searchRangeSplitCount && maxDate-minDate > minimumSearchDateSpan {
+		midpoint := minDate + (maxDate-minDate)/2
+		left, err := c.searchFilesByDateRange(ctx, extension, minDate, midpoint+1)
+		if err != nil {
+			return nil, err
+		}
+		right, err := c.searchFilesByDateRange(ctx, extension, midpoint-1, maxDate)
+		if err != nil {
+			return nil, err
+		}
+		return append(left, right...), nil
+	}
+
+	return c.searchFilesInDateRange(ctx, extension, minDate, maxDate)
+}
+
+func (c *Client) countSearchResults(ctx context.Context, extension string, minDate, maxDate int) (int, bool, error) {
+	result, err := retryFloodWait(ctx, 0, extension, func() (tg.MessagesMessagesClass, error) {
+		return c.rawAPI.MessagesSearch(ctx, &tg.MessagesSearchRequest{
+			Peer: c.peer, Q: extension, Filter: &tg.InputMessagesFilterDocument{},
+			MinDate: minDate, MaxDate: maxDate, Limit: 0,
+		})
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("error contando documentos con extensión %s: %w", extension, err)
+	}
+	switch response := result.(type) {
+	case *tg.MessagesMessagesSlice:
+		return response.Count, true, nil
+	case *tg.MessagesChannelMessages:
+		return response.Count, true, nil
+	case *tg.MessagesMessages:
+		return len(response.Messages), true, nil
+	default:
+		return 0, false, nil
+	}
+}
+
+func (c *Client) searchFilesInDateRange(ctx context.Context, extension string, minDate, maxDate int) ([]*model.FileItem, error) {
 	var files []*model.FileItem
 	offsetID := 0
-	const limit = 100
+	seenOffsets := make(map[int]struct{})
 	for {
 		result, err := retryFloodWait(ctx, 0, extension, func() (tg.MessagesMessagesClass, error) {
 			return c.rawAPI.MessagesSearch(ctx, &tg.MessagesSearchRequest{
-				Peer:     c.peer,
-				Q:        extension,
-				Filter:   &tg.InputMessagesFilterDocument{},
-				OffsetID: offsetID,
-				Limit:    limit,
+				Peer: c.peer, Q: extension, Filter: &tg.InputMessagesFilterDocument{},
+				MinDate: minDate, MaxDate: maxDate,
+				OffsetID: offsetID, Limit: searchPageSize,
 			})
 		})
 		if err != nil {
-			return nil, fmt.Errorf("error buscando documentos con extensión %s: %w", extension, err)
+			return nil, err
 		}
 
 		var messages []tg.MessageClass
@@ -481,59 +547,67 @@ func (c *Client) SearchFilesByExtension(ctx context.Context, extension string) (
 			if !ok {
 				continue
 			}
-			// Search results are newest-first; offset from the oldest message
-			// in this page to continue without repeating the first page.
+			// Search results are newest-first; continue from the oldest ID in
+			// the page, even when the server returns fewer than the requested limit.
 			lastMessageID = message.ID
-			if message.Media == nil {
-				continue
+			file := c.fileFromSearchMessage(message, extension)
+			if file != nil {
+				files = append(files, file)
 			}
-			docMedia, ok := message.Media.(*tg.MessageMediaDocument)
-			if !ok || docMedia.Document == nil {
-				continue
-			}
-			doc, ok := docMedia.Document.(*tg.Document)
-			if !ok {
-				continue
-			}
-
-			fileName := ""
-			for _, attr := range doc.Attributes {
-				if filename, ok := attr.(*tg.DocumentAttributeFilename); ok {
-					fileName = filename.FileName
-					break
-				}
-			}
-			if fileName == "" {
-				continue
-			}
-			if !c.cfg.IsExtensionIncluded(fileName) || !strings.EqualFold(filepath.Ext(fileName), extension) {
-				continue
-			}
-
-			topicID := 0
-			if reply, ok := message.ReplyTo.(*tg.MessageReplyHeader); ok {
-				topicID = reply.ReplyToTopID
-				if topicID == 0 {
-					topicID = reply.ReplyToMsgID
-				}
-			}
-			if topicID == 0 {
-				// A topic's root message is itself the topic identifier.
-				topicID = message.ID
-			}
-			files = append(files, &model.FileItem{
-				ID: doc.ID, AccessHash: doc.AccessHash, FileReference: doc.FileReference,
-				MessageID: message.ID, TopicID: topicID, FileName: fileName,
-				FileSize: doc.Size, MimeType: doc.MimeType, DCID: doc.DCID,
-				Date: time.Unix(int64(doc.Date), 0),
-			})
 		}
-		if lastMessageID == 0 || len(messages) < limit {
-			break
+		if lastMessageID == 0 {
+			return nil, fmt.Errorf("búsqueda de %s devolvió una página sin mensajes paginables", extension)
 		}
+		if _, repeated := seenOffsets[lastMessageID]; repeated {
+			return nil, fmt.Errorf("paginación de búsqueda de %s estancada en offset_id=%d", extension, lastMessageID)
+		}
+		seenOffsets[lastMessageID] = struct{}{}
 		offsetID = lastMessageID
 	}
 	return files, nil
+}
+
+func (c *Client) fileFromSearchMessage(message *tg.Message, extension string) *model.FileItem {
+	if message.Media == nil {
+		return nil
+	}
+	docMedia, ok := message.Media.(*tg.MessageMediaDocument)
+	if !ok || docMedia.Document == nil {
+		return nil
+	}
+	doc, ok := docMedia.Document.(*tg.Document)
+	if !ok {
+		return nil
+	}
+
+	fileName := ""
+	for _, attr := range doc.Attributes {
+		if filename, ok := attr.(*tg.DocumentAttributeFilename); ok {
+			fileName = filename.FileName
+			break
+		}
+	}
+	if fileName == "" || !c.cfg.IsExtensionIncluded(fileName) || !strings.EqualFold(filepath.Ext(fileName), extension) {
+		return nil
+	}
+
+	topicID := 0
+	if reply, ok := message.ReplyTo.(*tg.MessageReplyHeader); ok {
+		topicID = reply.ReplyToTopID
+		if topicID == 0 {
+			topicID = reply.ReplyToMsgID
+		}
+	}
+	if topicID == 0 {
+		// A topic's root message is itself the topic identifier.
+		topicID = message.ID
+	}
+	return &model.FileItem{
+		ID: doc.ID, AccessHash: doc.AccessHash, FileReference: doc.FileReference,
+		MessageID: message.ID, TopicID: topicID, FileName: fileName,
+		FileSize: doc.Size, MimeType: doc.MimeType, DCID: doc.DCID,
+		Date: time.Unix(int64(doc.Date), 0),
+	}
 }
 
 // FetchChunk descarga un bloque específico de datos mediante MTProto upload.getFile.
