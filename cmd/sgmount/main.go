@@ -39,9 +39,14 @@ func main() {
 		slog.Warn("No se pudo cargar la caché de metadatos previa", "err", err)
 	}
 	cachedTopics := len(metaStore.GetTopics())
+	cachedRootFiles := len(metaStore.GetFilesAtRoot())
 	chunkCache := cache.NewMemoryChunkCache(cfg.CacheSizeMB)
-	if cachedTopics > 0 {
+	if cfg.DisableSubfoldersForTopics && cachedRootFiles > 0 {
+		slog.Info("Se reutilizarán los metadatos locales al iniciar", "ficheros_en_raiz", cachedRootFiles)
+	} else if cachedTopics > 0 {
 		slog.Info("Se reutilizarán los metadatos locales al iniciar", "temas_con_contenido", cachedTopics)
+	} else if cfg.DisableSubfoldersForTopics {
+		slog.Info("No hay archivos en caché; el montaje se actualizará al completar la primera sincronización")
 	} else {
 		slog.Info("No hay temas en caché; el montaje se actualizará al completar la primera sincronización")
 	}
@@ -55,6 +60,7 @@ func main() {
 		cfg.ChunkSize,
 		cfg.PrefetchChunks,
 		tgClient.FetchChunk,
+		cfg.DisableSubfoldersForTopics,
 	)
 	server, err := fusefs.Mount(cfg.MountPath, rootNode)
 	if err != nil {
@@ -109,8 +115,8 @@ func main() {
 	syncWG.Add(1)
 	go func() {
 		defer syncWG.Done()
-		slog.Info("Ejecutando sincronización inicial de temas y archivos...")
-		if err := syncTelegramData(ctx, tgClient, metaStore); err != nil && ctx.Err() == nil {
+		slog.Info("Ejecutando sincronización inicial de archivos...")
+		if err := syncTelegramData(ctx, tgClient, metaStore, cfg.DisableSubfoldersForTopics); err != nil && ctx.Err() == nil {
 			slog.Warn("Error durante sincronización inicial", "err", err)
 		}
 
@@ -120,7 +126,7 @@ func main() {
 			select {
 			case <-pollTimer.C:
 				slog.Info("Ejecutando polling periódico de actualización...", "interval", cfg.PollInterval)
-				if err := syncTelegramData(ctx, tgClient, metaStore); err != nil {
+				if err := syncTelegramData(ctx, tgClient, metaStore, cfg.DisableSubfoldersForTopics); err != nil {
 					slog.Error("Error en sincronización periódica", "err", err)
 				}
 				// El siguiente ciclo se programa al terminar la sincronización para
@@ -150,7 +156,42 @@ func main() {
 	slog.Info("sgmount finalizado correctamente.")
 }
 
-func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache.MetadataStore) error {
+func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache.MetadataStore, disableSubfolders bool) error {
+	extensions := client.IncludedExtensions()
+	if disableSubfolders {
+		filesByID := make(map[int64]*model.FileItem)
+		for _, extension := range extensions {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			default:
+			}
+			files, err := client.SearchFilesByExtension(ctx, extension)
+			if err != nil {
+				return err
+			}
+			for _, file := range files {
+				if _, exists := filesByID[file.ID]; exists {
+					continue
+				}
+				file.TopicID = 0
+				filesByID[file.ID] = file
+			}
+			select {
+			case <-time.After(600 * time.Millisecond):
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		files := make([]*model.FileItem, 0, len(filesByID))
+		for _, file := range filesByID {
+			files = append(files, file)
+		}
+		store.SyncFlatFiles(files)
+		slog.Info("Sincronización plana completada", "total_archivos", len(files))
+		return store.SaveToDisk()
+	}
+
 	topics, err := client.FetchTopics(ctx)
 	if err != nil {
 		return fmt.Errorf("fallo obteniendo temas: %w", err)
@@ -158,53 +199,41 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 
 	slog.Info("Temas descubiertos en Telegram", "total_candidatos", len(topics))
 
-	validTopics := make([]*model.Topic, 0)
+	topicsByID := make(map[int]*model.Topic, len(topics))
+	for _, topic := range topics {
+		topicsByID[topic.ID] = topic
+	}
 	topicFilesMap := make(map[int][]*model.FileItem)
+	seenFiles := make(map[int64]map[int]bool)
 	var totalFiles int
-	slog.Info("Iniciando procesamiento de temas", "total_temas", len(topics))
+	slog.Info("Buscando mensajes con documentos por extensión", "extensiones", extensions)
 
-	for i, t := range topics {
+	for _, extension := range extensions {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		default:
 		}
-		slog.Info("Procesando tema", "tema_numero", i+1, "total_temas", len(topics), "topic_id", t.ID, "title", t.Title)
-
-		var files []*model.FileItem
-		for {
-			files, err = client.FetchFilesInTopic(ctx, t.ID, t.Title)
-			if err == nil {
-				break
-			}
-			wait, isFloodWait := telegram.FloodWaitDuration(err)
-			if !isFloodWait {
-				slog.Warn("Fallo obteniendo archivos del tema", "topic_id", t.ID, "title", t.Title, "err", err)
-				break
-			}
-			wait += 1 * time.Second
-			slog.Warn("Telegram FLOOD_WAIT recibido; se reintentará el mismo tema", "topic_id", t.ID, "title", t.Title, "espera", wait)
-			select {
-			case <-time.After(wait):
+		files, searchErr := client.SearchFilesByExtension(ctx, extension)
+		if searchErr != nil {
+			return searchErr
+		}
+		for _, file := range files {
+			if _, topicExists := topicsByID[file.TopicID]; !topicExists {
+				slog.Debug("Mensaje encontrado sin tema incluido", "extension", extension, "topic_id", file.TopicID, "message_id", file.MessageID)
 				continue
-			case <-ctx.Done():
-				return ctx.Err()
 			}
+			if seenFiles[file.ID] == nil {
+				seenFiles[file.ID] = make(map[int]bool)
+			}
+			if seenFiles[file.ID][file.TopicID] {
+				continue
+			}
+			seenFiles[file.ID][file.TopicID] = true
+			topicFilesMap[file.TopicID] = append(topicFilesMap[file.TopicID], file)
+			totalFiles++
 		}
-		if err != nil {
-			continue
-		}
-
-		if len(files) > 0 {
-			validTopics = append(validTopics, t)
-			topicFilesMap[t.ID] = files
-			totalFiles += len(files)
-			slog.Debug("Tema sincronizado con archivos compatibles", "topic", t.Title, "ficheros", len(files))
-		} else {
-			slog.Debug("Tema omitido por no contener archivos compatibles con el filtro", "topic", t.Title, "id", t.ID)
-		}
-
-		// Pausa de cortesía para evitar saturar rate limits de Telegram
+		// Pausa breve entre búsquedas para no saturar rate limits de Telegram.
 		select {
 		case <-time.After(600 * time.Millisecond):
 		case <-ctx.Done():
@@ -212,6 +241,12 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 		}
 	}
 
+	validTopics := make([]*model.Topic, 0, len(topicFilesMap))
+	for _, topic := range topics {
+		if len(topicFilesMap[topic.ID]) > 0 {
+			validTopics = append(validTopics, topic)
+		}
+	}
 	// Actualización atómica: solo temas con al menos un archivo compatible
 	store.SyncState(validTopics, topicFilesMap)
 	slog.Info("Sincronización completada exitosamente", "temas_con_contenido", len(validTopics), "total_archivos", totalFiles)

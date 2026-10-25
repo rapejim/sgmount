@@ -140,6 +140,24 @@ func (s *MetadataStore) SyncState(topics []*model.Topic, filesByTopic map[int][]
 	}
 }
 
+// SyncFlatFiles replaces the indexed files when topic folders are disabled.
+func (s *MetadataStore) SyncFlatFiles(files []*model.FileItem) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.topicsByID = make(map[int]*model.Topic)
+	s.topicsByName = make(map[string]*model.Topic)
+	s.filesByTopic = make(map[int][]*model.FileItem)
+	s.filesByID = make(map[int64]*model.FileItem)
+	if len(files) == 0 {
+		return
+	}
+	s.filesByTopic[0] = append([]*model.FileItem(nil), files...)
+	for _, file := range files {
+		s.filesByID[file.ID] = file
+	}
+}
+
 // SetTopics actualiza la lista de temas.
 func (s *MetadataStore) SetTopics(topics []*model.Topic) {
 	s.mu.Lock()
@@ -215,6 +233,21 @@ func (s *MetadataStore) GetFilesForTopic(topicID int) []*model.FileItem {
 	return append([]*model.FileItem(nil), s.filesByTopic[topicID]...)
 }
 
+// GetFilesAtRoot returns files indexed without topic subfolders.
+func (s *MetadataStore) GetFilesAtRoot() []*model.FileItem {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if flatFiles, ok := s.filesByTopic[0]; ok {
+		return append([]*model.FileItem(nil), flatFiles...)
+	}
+	var files []*model.FileItem
+	for _, topicFiles := range s.filesByTopic {
+		files = append(files, topicFiles...)
+	}
+	return files
+}
+
 // GetFileByID busca un archivo por su Document ID de Telegram.
 func (s *MetadataStore) GetFileByID(fileID int64) (*model.FileItem, bool) {
 	s.mu.RLock()
@@ -242,8 +275,9 @@ func (s *MetadataStore) GetFileByNameInTopic(topicID int, fileName string) (*mod
 }
 
 type metadataSnapshot struct {
-	Topics []*model.Topic             `json:"topics"`
-	Files  map[int][]*model.FileItem `json:"files"`
+	Topics    []*model.Topic            `json:"topics"`
+	Files     map[int][]*model.FileItem `json:"files"`
+	FlatFiles []*model.FileItem         `json:"flat_files,omitempty"`
 }
 
 // SaveToDisk guarda un volcado JSON atómico de los metadatos para acelerar arranques en frío.
@@ -264,6 +298,7 @@ func (s *MetadataStore) SaveToDisk() error {
 			snap.Files[t.ID] = files
 		}
 	}
+	snap.FlatFiles = append([]*model.FileItem(nil), s.filesByTopic[0]...)
 	s.mu.RUnlock()
 
 	data, err := json.MarshalIndent(snap, "", "  ")
@@ -319,7 +354,13 @@ func (s *MetadataStore) LoadFromDisk() error {
 			}
 		}
 	}
+	if len(snap.FlatFiles) > 0 {
+		s.filesByTopic[0] = append([]*model.FileItem(nil), snap.FlatFiles...)
+		for _, file := range snap.FlatFiles {
+			s.filesByID[file.ID] = file
+		}
+	}
 
-	slog.Info("Metadatos cargados exitosamente desde caché local de disco", "temas_con_contenido", len(s.topicsByID))
+	slog.Info("Metadatos cargados exitosamente desde caché local de disco", "temas_con_contenido", len(s.topicsByID), "ficheros_en_raiz", len(s.filesByTopic[0]))
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +35,11 @@ func NewClient(cfg *config.Config) *Client {
 	return &Client{
 		cfg: cfg,
 	}
+}
+
+// IncludedExtensions exposes the configured document extensions for indexing.
+func (c *Client) IncludedExtensions() []string {
+	return c.cfg.IncludedExtensions()
 }
 
 // Start arranca la conexión MTProto, autentica (bot o sesión) e inicializa el peer del canal.
@@ -429,6 +435,104 @@ func (c *Client) FetchFilesInTopic(ctx context.Context, topicID int, topicTitle 
 		time.Sleep(250 * time.Millisecond)
 	}
 
+	return files, nil
+}
+
+// SearchFilesByExtension finds document messages matching one configured
+// extension. The caller resolves each message's topic against FetchTopics.
+func (c *Client) SearchFilesByExtension(ctx context.Context, extension string) ([]*model.FileItem, error) {
+	if c.peer == nil {
+		return nil, errors.New("peer no configurado")
+	}
+
+	var files []*model.FileItem
+	offsetID := 0
+	const limit = 100
+	for {
+		result, err := retryFloodWait(ctx, 0, extension, func() (tg.MessagesMessagesClass, error) {
+			return c.rawAPI.MessagesSearch(ctx, &tg.MessagesSearchRequest{
+				Peer:     c.peer,
+				Q:        extension,
+				Filter:   &tg.InputMessagesFilterDocument{},
+				OffsetID: offsetID,
+				Limit:    limit,
+			})
+		})
+		if err != nil {
+			return nil, fmt.Errorf("error buscando documentos con extensión %s: %w", extension, err)
+		}
+
+		var messages []tg.MessageClass
+		switch response := result.(type) {
+		case *tg.MessagesMessages:
+			messages = response.Messages
+		case *tg.MessagesMessagesSlice:
+			messages = response.Messages
+		case *tg.MessagesChannelMessages:
+			messages = response.Messages
+		}
+		if len(messages) == 0 {
+			break
+		}
+
+		lastMessageID := 0
+		for _, messageClass := range messages {
+			message, ok := messageClass.(*tg.Message)
+			if !ok {
+				continue
+			}
+			// Search results are newest-first; offset from the oldest message
+			// in this page to continue without repeating the first page.
+			lastMessageID = message.ID
+			if message.Media == nil {
+				continue
+			}
+			docMedia, ok := message.Media.(*tg.MessageMediaDocument)
+			if !ok || docMedia.Document == nil {
+				continue
+			}
+			doc, ok := docMedia.Document.(*tg.Document)
+			if !ok {
+				continue
+			}
+
+			fileName := ""
+			for _, attr := range doc.Attributes {
+				if filename, ok := attr.(*tg.DocumentAttributeFilename); ok {
+					fileName = filename.FileName
+					break
+				}
+			}
+			if fileName == "" {
+				continue
+			}
+			if !c.cfg.IsExtensionIncluded(fileName) || !strings.EqualFold(filepath.Ext(fileName), extension) {
+				continue
+			}
+
+			topicID := 0
+			if reply, ok := message.ReplyTo.(*tg.MessageReplyHeader); ok {
+				topicID = reply.ReplyToTopID
+				if topicID == 0 {
+					topicID = reply.ReplyToMsgID
+				}
+			}
+			if topicID == 0 {
+				// A topic's root message is itself the topic identifier.
+				topicID = message.ID
+			}
+			files = append(files, &model.FileItem{
+				ID: doc.ID, AccessHash: doc.AccessHash, FileReference: doc.FileReference,
+				MessageID: message.ID, TopicID: topicID, FileName: fileName,
+				FileSize: doc.Size, MimeType: doc.MimeType, DCID: doc.DCID,
+				Date: time.Unix(int64(doc.Date), 0),
+			})
+		}
+		if lastMessageID == 0 || len(messages) < limit {
+			break
+		}
+		offsetID = lastMessageID
+	}
 	return files, nil
 }
 
