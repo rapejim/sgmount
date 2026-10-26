@@ -21,6 +21,7 @@ type Config struct {
 	CacheDir                   string
 	CacheSizeMB                int
 	DisableSubfoldersForTopics bool
+	DebugLogs                  bool
 
 	// Credenciales de Telegram MTProto
 	APIID         int
@@ -48,6 +49,7 @@ func LoadFromEnv() (*Config, error) {
 		CacheDir:                   getEnvOrDefault("CACHE_DIR", "/cache"),
 		CacheSizeMB:                getEnvAsInt("CACHE_SIZE_MB", 1024),
 		DisableSubfoldersForTopics: getEnvAsBool("DISABLE_SUBFOLDERS_FOR_TOPICS", false),
+		DebugLogs:                  getEnvAsBool("DEBUG_LOGS", false),
 		AuthMode:                   model.AuthMode(strings.ToLower(getEnvOrDefault("TELEGRAM_AUTH_MODE", "auto"))),
 		BotToken:                   strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")),
 		StringSession:              strings.TrimSpace(os.Getenv("TELEGRAM_STRING_SESSION")),

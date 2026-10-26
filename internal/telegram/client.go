@@ -13,12 +13,30 @@ import (
 
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/telegram/downloader"
 	"github.com/gotd/td/tg"
 
 	"github.com/rapejim/sgmount/internal/config"
 	"github.com/rapejim/sgmount/internal/model"
 )
+
+func logTelegramRequest[T any](method string, attributes []any, request func() (T, error)) (T, error) {
+	started := time.Now()
+	startFields := append([]any{"method", method}, attributes...)
+	slog.Debug("Iniciando petición MTProto", startFields...)
+
+	result, err := request()
+	finishFields := append([]any{"method", method, "duration", time.Since(started)}, attributes...)
+	if err != nil {
+		finishFields = append(finishFields, "err", err)
+		slog.Debug("Petición MTProto fallida", finishFields...)
+		return result, err
+	}
+	finishFields = append(finishFields, "result_type", fmt.Sprintf("%T", result))
+	slog.Debug("Petición MTProto completada", finishFields...)
+	return result, nil
+}
 
 // Client envuelve el cliente MTProto de gotd para operaciones con temas, mensajes y streaming.
 type Client struct {
@@ -63,6 +81,7 @@ func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) er
 	c.client = client
 
 	return client.Run(ctx, func(ctx context.Context) error {
+		slog.Debug("Cliente MTProto conectado; iniciando autenticación y resolución del chat")
 		c.rawAPI = tg.NewClient(client)
 		c.downloader = downloader.NewDownloader()
 
@@ -86,7 +105,9 @@ func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) er
 }
 
 func (c *Client) authenticate(ctx context.Context) error {
-	status, err := c.client.Auth().Status(ctx)
+	status, err := logTelegramRequest("auth.status", []any{"auth_mode", c.cfg.ActiveAuthMethod()}, func() (*auth.Status, error) {
+		return c.client.Auth().Status(ctx)
+	})
 	if err != nil {
 		return err
 	}
@@ -94,7 +115,9 @@ func (c *Client) authenticate(ctx context.Context) error {
 	authMethod := c.cfg.ActiveAuthMethod()
 
 	if status.Authorized {
-		user, err := c.client.Self(ctx)
+		user, err := logTelegramRequest("users.getUsers.self", nil, func() (*tg.User, error) {
+			return c.client.Self(ctx)
+		})
 		if err == nil {
 			slog.Info("Sesión autorizada preexistente activa", "username", user.Username, "user_id", user.ID)
 			return nil
@@ -103,7 +126,9 @@ func (c *Client) authenticate(ctx context.Context) error {
 
 	if authMethod == model.AuthModeBot {
 		slog.Info("Autenticando con Bot Token...")
-		if _, err := c.client.Auth().Bot(ctx, c.cfg.BotToken); err != nil {
+		if _, err := logTelegramRequest("auth.importBotAuthorization", []any{"auth_mode", authMethod}, func() (*tg.AuthAuthorization, error) {
+			return c.client.Auth().Bot(ctx, c.cfg.BotToken)
+		}); err != nil {
 			return fmt.Errorf("error al iniciar sesión con bot token: %w", err)
 		}
 		slog.Info("Autenticado como Bot correctamente")
@@ -136,11 +161,10 @@ func (c *Client) resolvePeer(ctx context.Context) error {
 	}
 
 	// 1. Intentar consultar directamente el canal
-	chats, err := c.rawAPI.ChannelsGetChannels(ctx, []tg.InputChannelClass{
-		&tg.InputChannel{
-			ChannelID:  channelID,
-			AccessHash: 0,
-		},
+	chats, err := logTelegramRequest("channels.getChannels", []any{"channel_id", channelID}, func() (tg.MessagesChatsClass, error) {
+		return c.rawAPI.ChannelsGetChannels(ctx, []tg.InputChannelClass{
+			&tg.InputChannel{ChannelID: channelID, AccessHash: 0},
+		})
 	})
 	if err == nil {
 		for _, chat := range chats.GetChats() {
@@ -159,9 +183,10 @@ func (c *Client) resolvePeer(ctx context.Context) error {
 	}
 
 	// 2. Si falla con access hash 0, resolver a través de los diálogos
-	dialogs, dErr := c.rawAPI.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{
-		Limit:      100,
-		OffsetPeer: &tg.InputPeerEmpty{},
+	dialogs, dErr := logTelegramRequest("messages.getDialogs", []any{"limit", 100}, func() (tg.MessagesDialogsClass, error) {
+		return c.rawAPI.MessagesGetDialogs(ctx, &tg.MessagesGetDialogsRequest{
+			Limit: 100, OffsetPeer: &tg.InputPeerEmpty{},
+		})
 	})
 	if dErr == nil {
 		if slice, ok := dialogs.AsModified(); ok {
@@ -204,14 +229,13 @@ func (c *Client) FetchTopics(ctx context.Context) ([]*model.Topic, error) {
 			return nil, fmt.Errorf("paginación de temas de foro estancada en cursor %v", cursor)
 		}
 		seenCursors[cursor] = struct{}{}
-		slog.Info("Solicitando página de temas de Telegram", "pagina", page+1, "offset_topic", offsetTopic)
+		slog.Debug("Solicitando página de temas de Telegram", "pagina", page+1, "offset_topic", offsetTopic, "offset_id", offsetID, "offset_date", offsetDate, "limit", pageSize)
 
-		topicsRes, err := c.rawAPI.ChannelsGetForumTopics(ctx, &tg.ChannelsGetForumTopicsRequest{
-			Channel:     c.channel,
-			OffsetDate:  offsetDate,
-			OffsetID:    offsetID,
-			OffsetTopic: offsetTopic,
-			Limit:       pageSize,
+		topicsRes, err := logTelegramRequest("channels.getForumTopics", []any{"page", page + 1, "offset_topic", offsetTopic, "offset_id", offsetID, "offset_date", offsetDate, "limit", pageSize}, func() (*tg.MessagesForumTopics, error) {
+			return c.rawAPI.ChannelsGetForumTopics(ctx, &tg.ChannelsGetForumTopicsRequest{
+				Channel: c.channel, OffsetDate: offsetDate, OffsetID: offsetID,
+				OffsetTopic: offsetTopic, Limit: pageSize,
+			})
 		})
 		if err != nil {
 			return nil, fmt.Errorf("error obteniendo temas de foro (offset_topic=%d): %w", offsetTopic, err)
@@ -336,23 +360,24 @@ func (c *Client) FetchFilesInTopic(ctx context.Context, topicID int, topicTitle 
 	for {
 		// Obtener historial para el hilo del tema (reply_to_msg_id = topicID)
 		messagesRes, err := retryFloodWait(ctx, topicID, topicTitle, func() (tg.MessagesMessagesClass, error) {
-			return c.rawAPI.MessagesGetReplies(ctx, &tg.MessagesGetRepliesRequest{
-				Peer:     c.peer,
-				MsgID:    topicID,
-				OffsetID: offsetID,
-				Limit:    limit,
+			return logTelegramRequest("messages.getReplies", []any{"topic_id", topicID, "offset_id", offsetID, "limit", limit}, func() (tg.MessagesMessagesClass, error) {
+				return c.rawAPI.MessagesGetReplies(ctx, &tg.MessagesGetRepliesRequest{
+					Peer: c.peer, MsgID: topicID, OffsetID: offsetID, Limit: limit,
+				})
 			})
 		})
 		if err != nil {
 			// Si falla GetReplies, intentar GetHistory como fallback
+			slog.Debug("messages.getReplies falló; se probará messages.getHistory", "topic_id", topicID, "offset_id", offsetID, "err", err)
 			historyRes, hErr := retryFloodWait(ctx, topicID, topicTitle, func() (tg.MessagesMessagesClass, error) {
-				return c.rawAPI.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
-					Peer:     c.peer,
-					OffsetID: offsetID,
-					Limit:    limit,
+				return logTelegramRequest("messages.getHistory", []any{"topic_id", topicID, "offset_id", offsetID, "limit", limit}, func() (tg.MessagesMessagesClass, error) {
+					return c.rawAPI.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
+						Peer: c.peer, OffsetID: offsetID, Limit: limit,
+					})
 				})
 			})
 			if hErr != nil {
+				slog.Warn("También falló la recuperación del historial del tema", "topic_id", topicID, "err", hErr)
 				return nil, fmt.Errorf("error obteniendo mensajes para tema %d: %w", topicID, err)
 			}
 			messagesRes = historyRes
@@ -373,6 +398,7 @@ func (c *Client) FetchFilesInTopic(ctx context.Context, topicID int, topicTitle 
 		if len(msgs) == 0 {
 			break
 		}
+		slog.Debug("Página de mensajes del tema recibida", "topic_id", topicID, "messages", len(msgs), "offset_id", offsetID)
 
 		for _, msgClass := range msgs {
 			msg, ok := msgClass.(*tg.Message)
@@ -472,7 +498,7 @@ func (c *Client) searchFilesByDateRange(ctx context.Context, extension string, m
 		return nil, err
 	}
 	if hasCount {
-		slog.Info("Contador de búsqueda de documentos", "extension", extension, "min_date", minDate, "max_date", maxDate, "resultados", count)
+		slog.Debug("Contador de búsqueda de documentos", "extension", extension, "min_date", minDate, "max_date", maxDate, "resultados", count)
 	}
 	if hasCount && count >= searchRangeSplitCount && maxDate-minDate > minimumSearchDateSpan {
 		midpoint := minDate + (maxDate-minDate)/2
@@ -492,9 +518,11 @@ func (c *Client) searchFilesByDateRange(ctx context.Context, extension string, m
 
 func (c *Client) countSearchResults(ctx context.Context, extension string, minDate, maxDate int) (int, bool, error) {
 	result, err := retryFloodWait(ctx, 0, extension, func() (tg.MessagesMessagesClass, error) {
-		return c.rawAPI.MessagesSearch(ctx, &tg.MessagesSearchRequest{
-			Peer: c.peer, Q: extension, Filter: &tg.InputMessagesFilterDocument{},
-			MinDate: minDate, MaxDate: maxDate, Limit: 0,
+		return logTelegramRequest("messages.search.count", []any{"extension", extension, "min_date", minDate, "max_date", maxDate}, func() (tg.MessagesMessagesClass, error) {
+			return c.rawAPI.MessagesSearch(ctx, &tg.MessagesSearchRequest{
+				Peer: c.peer, Q: extension, Filter: &tg.InputMessagesFilterDocument{},
+				MinDate: minDate, MaxDate: maxDate, Limit: 0,
+			})
 		})
 	})
 	if err != nil {
@@ -518,10 +546,12 @@ func (c *Client) searchFilesInDateRange(ctx context.Context, extension string, m
 	seenOffsets := make(map[int]struct{})
 	for {
 		result, err := retryFloodWait(ctx, 0, extension, func() (tg.MessagesMessagesClass, error) {
-			return c.rawAPI.MessagesSearch(ctx, &tg.MessagesSearchRequest{
-				Peer: c.peer, Q: extension, Filter: &tg.InputMessagesFilterDocument{},
-				MinDate: minDate, MaxDate: maxDate,
-				OffsetID: offsetID, Limit: searchPageSize,
+			return logTelegramRequest("messages.search", []any{"extension", extension, "min_date", minDate, "max_date", maxDate, "offset_id", offsetID, "limit", searchPageSize}, func() (tg.MessagesMessagesClass, error) {
+				return c.rawAPI.MessagesSearch(ctx, &tg.MessagesSearchRequest{
+					Peer: c.peer, Q: extension, Filter: &tg.InputMessagesFilterDocument{},
+					MinDate: minDate, MaxDate: maxDate,
+					OffsetID: offsetID, Limit: searchPageSize,
+				})
 			})
 		})
 		if err != nil {
@@ -558,6 +588,7 @@ func (c *Client) searchFilesInDateRange(ctx context.Context, extension string, m
 		if lastMessageID == 0 {
 			return nil, fmt.Errorf("búsqueda de %s devolvió una página sin mensajes paginables", extension)
 		}
+		slog.Debug("Página de búsqueda recibida", "extension", extension, "min_date", minDate, "max_date", maxDate, "messages", len(messages), "files", len(files), "oldest_message_id", lastMessageID)
 		if _, repeated := seenOffsets[lastMessageID]; repeated {
 			return nil, fmt.Errorf("paginación de búsqueda de %s estancada en offset_id=%d", extension, lastMessageID)
 		}
@@ -628,7 +659,9 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 
 	var maxRetries = 3
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		res, err := c.rawAPI.UploadGetFile(ctx, req)
+		res, err := logTelegramRequest("upload.getFile", []any{"file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "offset", offset, "limit", chunkSize, "attempt", attempt + 1, "max_attempts", maxRetries}, func() (tg.UploadFileClass, error) {
+			return c.rawAPI.UploadGetFile(ctx, req)
+		})
 		if err != nil {
 			if wait, ok := FloodWaitDuration(err); ok {
 				slog.Warn("Telegram FLOOD_WAIT recibido, pausando peticiones", "file_name", file.FileName, "espera", wait)
@@ -644,6 +677,7 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 
 		switch fileRes := res.(type) {
 		case *tg.UploadFile:
+			slog.Debug("Chunk recibido desde Telegram", "file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "bytes", len(fileRes.Bytes))
 			return fileRes.Bytes, nil
 		case *tg.UploadFileCDNRedirect:
 			return nil, errors.New("redirección a CDN no implementada en streaming directo")

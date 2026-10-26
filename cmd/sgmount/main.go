@@ -18,20 +18,21 @@ import (
 )
 
 func main() {
-	// 1. Configurar Logger Estructurado
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
-		Level: slog.LevelInfo,
-	}))
-	slog.SetDefault(logger)
-
-	slog.Info("Iniciando sgmount (Telegram Supergroup FUSE Mount)...")
-
-	// 2. Cargar Configuración desde Entorno
+	// 1. Cargar Configuración desde Entorno
 	cfg, err := config.LoadFromEnv()
 	if err != nil {
 		slog.Error("Fallo crítico cargando configuración", "err", err)
 		os.Exit(1)
 	}
+
+	// 2. Configurar Logger Estructurado
+	logLevel := slog.LevelInfo
+	if cfg.DebugLogs {
+		logLevel = slog.LevelDebug
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
+	slog.SetDefault(logger)
+	slog.Info("Iniciando sgmount (Telegram Supergroup FUSE Mount)...", "debug_logs", cfg.DebugLogs)
 
 	// 3. Inicializar Almacén de Metadatos y Caché LRU de Chunks
 	metaStore := cache.NewMetadataStore(cfg.CacheDir)
@@ -157,7 +158,9 @@ func main() {
 }
 
 func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache.MetadataStore, disableSubfolders bool) error {
+	syncStarted := time.Now()
 	extensions := client.IncludedExtensions()
+	slog.Debug("Comenzando sincronización de metadatos", "flat_mode", disableSubfolders, "extensions", extensions)
 	if disableSubfolders {
 		filesByID := make(map[int64]*model.FileItem)
 		for _, extension := range extensions {
@@ -170,6 +173,7 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 			if err != nil {
 				return err
 			}
+			slog.Debug("Resultados de búsqueda por extensión", "extension", extension, "files", len(files))
 			for _, file := range files {
 				if _, exists := filesByID[file.ID]; exists {
 					continue
@@ -188,8 +192,12 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 			files = append(files, file)
 		}
 		store.SyncFlatFiles(files)
-		slog.Info("Sincronización plana completada", "total_archivos", len(files))
-		return store.SaveToDisk()
+		slog.Info("Sincronización plana completada", "total_archivos", len(files), "duration", time.Since(syncStarted))
+		if err := store.SaveToDisk(); err != nil {
+			return err
+		}
+		slog.Debug("Caché de metadatos guardada", "total_duration", time.Since(syncStarted))
+		return nil
 	}
 
 	topics, err := client.FetchTopics(ctx)
@@ -198,6 +206,7 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 	}
 
 	slog.Info("Temas descubiertos en Telegram", "total_candidatos", len(topics))
+	slog.Debug("Temas disponibles para asociar archivos", "topic_ids", len(topics))
 
 	topicsByID := make(map[int]*model.Topic, len(topics))
 	for _, topic := range topics {
@@ -218,6 +227,7 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 		if searchErr != nil {
 			return searchErr
 		}
+		slog.Debug("Resultados de búsqueda por extensión", "extension", extension, "files", len(files))
 		for _, file := range files {
 			if _, topicExists := topicsByID[file.TopicID]; !topicExists {
 				slog.Debug("Mensaje encontrado sin tema incluido", "extension", extension, "topic_id", file.TopicID, "message_id", file.MessageID)
@@ -249,7 +259,11 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 	}
 	// Actualización atómica: solo temas con al menos un archivo compatible
 	store.SyncState(validTopics, topicFilesMap)
-	slog.Info("Sincronización completada exitosamente", "temas_con_contenido", len(validTopics), "total_archivos", totalFiles)
-	_ = store.SaveToDisk()
+	slog.Info("Sincronización completada exitosamente", "temas_con_contenido", len(validTopics), "total_archivos", totalFiles, "duration", time.Since(syncStarted))
+	if err := store.SaveToDisk(); err != nil {
+		slog.Warn("No se pudo guardar la caché de metadatos", "err", err)
+	} else {
+		slog.Debug("Caché de metadatos guardada", "total_duration", time.Since(syncStarted))
+	}
 	return nil
 }
