@@ -167,8 +167,8 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 			slog.Warn("No se pudo leer el progreso de búsqueda; se iniciará un ciclo nuevo", "err", err)
 		}
 		cutoff := int(time.Now().Unix()) + 1
-		if checkpoint == nil || checkpoint.Version != 1 || !checkpoint.FlatMode || checkpoint.ChatID != client.ChatID() || !sameExtensions(checkpoint.Extensions, extensions) {
-			checkpoint = &cache.SearchCheckpoint{Version: 1, ChatID: client.ChatID(), FlatMode: true, StartedAt: time.Now().Unix(), Cutoff: int64(cutoff), Extensions: append([]string(nil), extensions...), Completed: make(map[string]bool), Files: make(map[string][]*model.FileItem)}
+		if checkpoint == nil || checkpoint.Version != 2 || !checkpoint.FlatMode || checkpoint.ChatID != client.ChatID() || !sameExtensions(checkpoint.Extensions, extensions) {
+			checkpoint = &cache.SearchCheckpoint{Version: 2, ChatID: client.ChatID(), FlatMode: true, StartedAt: time.Now().Unix(), Cutoff: int64(cutoff), Extensions: append([]string(nil), extensions...), Completed: make(map[string]bool), Files: make(map[string][]*model.FileItem)}
 		} else {
 			cutoff = int(checkpoint.Cutoff)
 			if checkpoint.Completed == nil {
@@ -259,8 +259,8 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 		slog.Warn("No se pudo leer el progreso de búsqueda; se iniciará un ciclo nuevo", "err", checkpointErr)
 	}
 	cutoff := int(time.Now().Unix()) + 1
-	if checkpoint == nil || checkpoint.Version != 1 || checkpoint.FlatMode || checkpoint.ChatID != client.ChatID() || !sameExtensions(checkpoint.Extensions, extensions) {
-		checkpoint = &cache.SearchCheckpoint{Version: 1, ChatID: client.ChatID(), StartedAt: time.Now().Unix(), Cutoff: int64(cutoff), Extensions: append([]string(nil), extensions...), Completed: make(map[string]bool), Files: make(map[string][]*model.FileItem)}
+	if checkpoint == nil || checkpoint.Version != 2 || checkpoint.FlatMode || checkpoint.ChatID != client.ChatID() || !sameExtensions(checkpoint.Extensions, extensions) {
+		checkpoint = &cache.SearchCheckpoint{Version: 2, ChatID: client.ChatID(), StartedAt: time.Now().Unix(), Cutoff: int64(cutoff), Extensions: append([]string(nil), extensions...), Completed: make(map[string]bool), Files: make(map[string][]*model.FileItem)}
 	} else {
 		cutoff = int(checkpoint.Cutoff)
 		if checkpoint.Completed == nil {

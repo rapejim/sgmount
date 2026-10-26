@@ -66,39 +66,106 @@ func (c *Client) IncludedExtensions() []string {
 
 func (c *Client) ChatID() int64 { return c.cfg.ChatID }
 
-// FindOldestDocumentDate uses a logarithmic count search over all documents and
-// caches the result for later polling cycles in this process.
+// FindOldestDocumentDate checks consecutive message-ID blocks and uses the
+// date of the oldest existing message. The result is cached for polling cycles.
 func (c *Client) FindOldestDocumentDate(ctx context.Context) (int, error) {
 	c.oldestMu.Lock()
 	defer c.oldestMu.Unlock()
 	if c.oldestDateReady {
 		return c.oldestDate, nil
 	}
-	lo, hi := 0, int(time.Now().Unix())+1
-	found := false
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		count, known, err := c.countSearchResults(ctx, "", 0, mid+1)
-		if err != nil {
+	if c.peer == nil || c.channel == nil {
+		return 0, errors.New("peer no configurado")
+	}
+
+	latestResult, err := retryFloodWait(ctx, 0, "último mensaje", func() (tg.MessagesMessagesClass, error) {
+		return logTelegramRequest("messages.getHistory.latest", []any{"limit", 1}, func() (tg.MessagesMessagesClass, error) {
+			return c.rawAPI.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: c.peer, Limit: 1})
+		})
+	})
+	if err != nil {
+		return 0, fmt.Errorf("error obteniendo el ID del mensaje más reciente: %w", err)
+	}
+	latestMessages := messagesFromResult(latestResult)
+	latestID := 0
+	for _, message := range latestMessages {
+		if id, _, ok := messageIDAndDate(message); ok && id > latestID {
+			latestID = id
+		}
+	}
+	if latestID == 0 {
+		c.oldestDate = -1
+		c.oldestDateReady = true
+		return c.oldestDate, nil
+	}
+
+	const blockSize = 100
+	for firstID := 1; firstID <= latestID; firstID += blockSize {
+		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		if !known {
-			return 0, errors.New("Telegram devolvió un formato sin contador al buscar el documento más antiguo")
+		lastID := firstID + blockSize - 1
+		if lastID > latestID {
+			lastID = latestID
 		}
-		if known && count > 0 {
-			found = true
-			hi = mid
-		} else {
-			lo = mid + 1
+		ids := make([]tg.InputMessageClass, 0, lastID-firstID+1)
+		for id := firstID; id <= lastID; id++ {
+			ids = append(ids, &tg.InputMessageID{ID: id})
+		}
+		result, err := retryFloodWait(ctx, 0, "bloque de IDs antiguos", func() (tg.MessagesMessagesClass, error) {
+			return logTelegramRequest("channels.getMessages.oldest_probe", []any{"min_message_id", firstID, "max_message_id", lastID}, func() (tg.MessagesMessagesClass, error) {
+				return c.rawAPI.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{Channel: c.channel, ID: ids})
+			})
+		})
+		if err != nil {
+			return 0, fmt.Errorf("error buscando mensajes entre los IDs %d y %d: %w", firstID, lastID, err)
+		}
+		oldestID, oldestDate := 0, 0
+		for _, message := range messagesFromResult(result) {
+			id, date, ok := messageIDAndDate(message)
+			if ok && (oldestID == 0 || id < oldestID) {
+				oldestID, oldestDate = id, date
+			}
+		}
+		if oldestID != 0 {
+			slog.Info("Mensaje más antiguo localizado", "message_id", oldestID, "date", time.Unix(int64(oldestDate), 0).UTC())
+			c.oldestDate = oldestDate
+			c.oldestDateReady = true
+			return c.oldestDate, nil
+		}
+		select {
+		case <-time.After(250 * time.Millisecond):
+		case <-ctx.Done():
+			return 0, ctx.Err()
 		}
 	}
-	if !found {
-		c.oldestDate = -1
-	} else {
-		c.oldestDate = lo
-	}
+	c.oldestDate = -1
 	c.oldestDateReady = true
 	return c.oldestDate, nil
+}
+
+func messagesFromResult(result tg.MessagesMessagesClass) []tg.MessageClass {
+	switch response := result.(type) {
+	case *tg.MessagesMessages:
+		return response.Messages
+	case *tg.MessagesMessagesSlice:
+		return response.Messages
+	case *tg.MessagesChannelMessages:
+		return response.Messages
+	default:
+		return nil
+	}
+}
+
+func messageIDAndDate(message tg.MessageClass) (int, int, bool) {
+	switch value := message.(type) {
+	case *tg.Message:
+		return value.ID, value.Date, value.ID > 0
+	case *tg.MessageService:
+		return value.ID, value.Date, value.ID > 0
+	default:
+		return 0, 0, false
+	}
 }
 
 // Start arranca la conexión MTProto, autentica (bot o sesión) e inicializa el peer del canal.
