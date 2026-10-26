@@ -168,9 +168,9 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 		}
 		cutoff := int(time.Now().Unix()) + 1
 		if checkpoint == nil || checkpoint.Version != 1 || !checkpoint.FlatMode || checkpoint.ChatID != client.ChatID() || !sameExtensions(checkpoint.Extensions, extensions) {
-			checkpoint = &cache.SearchCheckpoint{Version: 1, ChatID: client.ChatID(), FlatMode: true, StartedAt: time.Now().Unix(), Cutoff: cutoff, Extensions: append([]string(nil), extensions...), Completed: make(map[string]bool), Files: make(map[string][]*model.FileItem)}
+			checkpoint = &cache.SearchCheckpoint{Version: 1, ChatID: client.ChatID(), FlatMode: true, StartedAt: time.Now().Unix(), Cutoff: int64(cutoff), Extensions: append([]string(nil), extensions...), Completed: make(map[string]bool), Files: make(map[string][]*model.FileItem)}
 		} else {
-			cutoff = checkpoint.Cutoff
+			cutoff = int(checkpoint.Cutoff)
 			if checkpoint.Completed == nil {
 				checkpoint.Completed = make(map[string]bool)
 			}
@@ -260,9 +260,9 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 	}
 	cutoff := int(time.Now().Unix()) + 1
 	if checkpoint == nil || checkpoint.Version != 1 || checkpoint.FlatMode || checkpoint.ChatID != client.ChatID() || !sameExtensions(checkpoint.Extensions, extensions) {
-		checkpoint = &cache.SearchCheckpoint{Version: 1, ChatID: client.ChatID(), StartedAt: time.Now().Unix(), Cutoff: cutoff, Extensions: append([]string(nil), extensions...), Completed: make(map[string]bool), Files: make(map[string][]*model.FileItem)}
+		checkpoint = &cache.SearchCheckpoint{Version: 1, ChatID: client.ChatID(), StartedAt: time.Now().Unix(), Cutoff: int64(cutoff), Extensions: append([]string(nil), extensions...), Completed: make(map[string]bool), Files: make(map[string][]*model.FileItem)}
 	} else {
-		cutoff = checkpoint.Cutoff
+		cutoff = int(checkpoint.Cutoff)
 		if checkpoint.Completed == nil {
 			checkpoint.Completed = make(map[string]bool)
 		}
