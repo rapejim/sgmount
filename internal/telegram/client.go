@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gotd/td/session"
@@ -40,12 +41,15 @@ func logTelegramRequest[T any](method string, attributes []any, request func() (
 
 // Client envuelve el cliente MTProto de gotd para operaciones con temas, mensajes y streaming.
 type Client struct {
-	cfg        *config.Config
-	client     *telegram.Client
-	rawAPI     *tg.Client
-	downloader *downloader.Downloader
-	peer       tg.InputPeerClass
-	channel    *tg.InputChannel
+	cfg             *config.Config
+	client          *telegram.Client
+	rawAPI          *tg.Client
+	downloader      *downloader.Downloader
+	peer            tg.InputPeerClass
+	channel         *tg.InputChannel
+	oldestMu        sync.Mutex
+	oldestDate      int
+	oldestDateReady bool
 }
 
 // NewClient inicializa la conexión con Telegram según la configuración.
@@ -58,6 +62,43 @@ func NewClient(cfg *config.Config) *Client {
 // IncludedExtensions exposes the configured document extensions for indexing.
 func (c *Client) IncludedExtensions() []string {
 	return c.cfg.IncludedExtensions()
+}
+
+func (c *Client) ChatID() int64 { return c.cfg.ChatID }
+
+// FindOldestDocumentDate uses a logarithmic count search over all documents and
+// caches the result for later polling cycles in this process.
+func (c *Client) FindOldestDocumentDate(ctx context.Context) (int, error) {
+	c.oldestMu.Lock()
+	defer c.oldestMu.Unlock()
+	if c.oldestDateReady {
+		return c.oldestDate, nil
+	}
+	lo, hi := 0, int(time.Now().Unix())+1
+	found := false
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		count, known, err := c.countSearchResults(ctx, "", 0, mid+1)
+		if err != nil {
+			return 0, err
+		}
+		if !known {
+			return 0, errors.New("Telegram devolvió un formato sin contador al buscar el documento más antiguo")
+		}
+		if known && count > 0 {
+			found = true
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	if !found {
+		c.oldestDate = -1
+	} else {
+		c.oldestDate = lo
+	}
+	c.oldestDateReady = true
+	return c.oldestDate, nil
 }
 
 // Start arranca la conexión MTProto, autentica (bot o sesión) e inicializa el peer del canal.
@@ -467,7 +508,15 @@ func (c *Client) SearchFilesByExtension(ctx context.Context, extension string) (
 	if c.peer == nil {
 		return nil, errors.New("peer no configurado")
 	}
-	files, err := c.searchFilesByDateRange(ctx, extension, 0, int(time.Now().Unix())+1)
+	var files []*model.FileItem
+	start, err := c.FindOldestDocumentDate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	err = c.SearchFilesInPlannedRanges(ctx, extension, start, int(time.Now().Unix())+1, nil, func(_ int, _ int, batch []*model.FileItem) error {
+		files = append(files, batch...)
+		return nil
+	})
 	if err != nil {
 		return nil, fmt.Errorf("error buscando documentos con extensión %s: %w", extension, err)
 	}
@@ -486,35 +535,72 @@ func (c *Client) SearchFilesByExtension(ctx context.Context, extension string) (
 	return uniqueFiles, nil
 }
 
+// SearchFilesInPlannedRanges visits the history oldest-first. The callback runs
+// only after a complete range, allowing callers to durably checkpoint progress.
+func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension string, start, cutoff int, isDone func(int, int) bool, onRange func(int, int, []*model.FileItem) error) error {
+	if c.peer == nil {
+		return errors.New("peer no configurado")
+	}
+	if cutoff <= 0 {
+		cutoff = int(time.Now().Unix()) + 1
+	}
+	if start < 0 || start >= cutoff {
+		return nil
+	}
+	month := int((30 * 24 * time.Hour).Seconds())
+	var boundaries []int
+	if time.Unix(int64(start), 0).UTC().AddDate(0, 10, 0).Unix() < int64(cutoff) {
+		for i := 0; i <= 10; i++ {
+			boundaries = append(boundaries, start+(cutoff-start)*i/10)
+		}
+	} else {
+		for d := start; d < cutoff; {
+			boundaries = append(boundaries, d)
+			next := int(time.Unix(int64(d), 0).UTC().AddDate(0, 1, 0).Unix())
+			if next <= d {
+				next = d + month
+			}
+			d = next
+		}
+		boundaries = append(boundaries, cutoff)
+	}
+	var visit func(int, int) error
+	visit = func(from, to int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if isDone != nil && isDone(from, to) {
+			return nil
+		}
+		count, known, err := c.countSearchResults(ctx, extension, from, to)
+		if err != nil {
+			return err
+		}
+		if known && count >= searchRangeSplitCount && to-from > 60*60 {
+			mid := from + (to-from)/2
+			if err := visit(from, mid); err != nil {
+				return err
+			}
+			return visit(mid+1, to)
+		}
+		files, err := c.searchFilesInDateRange(ctx, extension, from, to)
+		if err != nil {
+			return err
+		}
+		return onRange(from, to, files)
+	}
+	for i := 0; i+1 < len(boundaries); i++ {
+		if err := visit(boundaries[i], boundaries[i+1]-1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 const (
 	searchPageSize        = 100
 	searchRangeSplitCount = 9000
-	minimumSearchDateSpan = 4
 )
-
-func (c *Client) searchFilesByDateRange(ctx context.Context, extension string, minDate, maxDate int) ([]*model.FileItem, error) {
-	count, hasCount, err := c.countSearchResults(ctx, extension, minDate, maxDate)
-	if err != nil {
-		return nil, err
-	}
-	if hasCount {
-		slog.Debug("Contador de búsqueda de documentos", "extension", extension, "min_date", minDate, "max_date", maxDate, "resultados", count)
-	}
-	if hasCount && count >= searchRangeSplitCount && maxDate-minDate > minimumSearchDateSpan {
-		midpoint := minDate + (maxDate-minDate)/2
-		left, err := c.searchFilesByDateRange(ctx, extension, minDate, midpoint+1)
-		if err != nil {
-			return nil, err
-		}
-		right, err := c.searchFilesByDateRange(ctx, extension, midpoint-1, maxDate)
-		if err != nil {
-			return nil, err
-		}
-		return append(left, right...), nil
-	}
-
-	return c.searchFilesInDateRange(ctx, extension, minDate, maxDate)
-}
 
 func (c *Client) countSearchResults(ctx context.Context, extension string, minDate, maxDate int) (int, bool, error) {
 	result, err := retryFloodWait(ctx, 0, extension, func() (tg.MessagesMessagesClass, error) {
