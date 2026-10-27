@@ -158,6 +158,35 @@ func (s *MetadataStore) SyncFlatFiles(files []*model.FileItem) {
 	}
 }
 
+// SyncMovieFiles keeps standalone movies at the mount root and groups numbered
+// parts under their Telegram topic folders.
+func (s *MetadataStore) SyncMovieFiles(topics []*model.Topic, rootFiles []*model.FileItem, filesByTopic map[int][]*model.FileItem) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.topicsByID = make(map[int]*model.Topic)
+	s.topicsByName = make(map[string]*model.Topic)
+	s.filesByTopic = make(map[int][]*model.FileItem)
+	s.filesByID = make(map[int64]*model.FileItem)
+	s.filesByTopic[0] = append([]*model.FileItem(nil), rootFiles...)
+	if len(rootFiles) > 0 {
+		for _, file := range rootFiles {
+			s.filesByID[file.ID] = file
+		}
+	}
+	for _, topic := range topics {
+		files := filesByTopic[topic.ID]
+		if len(files) == 0 {
+			continue
+		}
+		s.topicsByID[topic.ID] = topic
+		s.topicsByName[topic.Title] = topic
+		s.filesByTopic[topic.ID] = append([]*model.FileItem(nil), files...)
+		for _, file := range files {
+			s.filesByID[file.ID] = file
+		}
+	}
+}
+
 // MergeFlatFiles exposes newly discovered files while preserving the previous
 // index until a complete scan can safely prune stale entries.
 func (s *MetadataStore) MergeFlatFiles(files []*model.FileItem) {

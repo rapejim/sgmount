@@ -60,6 +60,9 @@ func (r *RootNode) Readdir(ctx context.Context) (gofuse.DirStream, syscall.Errno
 		for _, file := range files {
 			entries = append(entries, fuse.DirEntry{Mode: fuse.S_IFREG, Name: file.FileName, Ino: uint64(file.ID)})
 		}
+		for _, topic := range r.metaStore.GetTopics() {
+			entries = append(entries, fuse.DirEntry{Mode: fuse.S_IFDIR, Name: topic.Title, Ino: uint64(topic.ID + 1000)})
+		}
 		return gofuse.NewListDirStream(entries), 0
 	}
 
@@ -88,7 +91,9 @@ func (r *RootNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) 
 				return r.newFileInode(ctx, file, out)
 			}
 		}
-		return nil, syscall.ENOENT
+		if _, ok := r.metaStore.GetTopicByName(name); !ok {
+			return nil, syscall.ENOENT
+		}
 	}
 
 	topic, ok := r.metaStore.GetTopicByName(name)

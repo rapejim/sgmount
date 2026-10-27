@@ -6,6 +6,9 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -42,11 +45,12 @@ func main() {
 	cachedTopics := len(metaStore.GetTopics())
 	cachedRootFiles := len(metaStore.GetFilesAtRoot())
 	chunkCache := cache.NewMemoryChunkCache(cfg.CacheSizeMB)
-	if cfg.DisableSubfoldersForTopics && cachedRootFiles > 0 {
+	movieMode := cfg.ContentType == "movies"
+	if movieMode && cachedRootFiles > 0 {
 		slog.Info("Se reutilizarán los metadatos locales al iniciar", "ficheros_en_raiz", cachedRootFiles)
 	} else if cachedTopics > 0 {
 		slog.Info("Se reutilizarán los metadatos locales al iniciar", "temas_con_contenido", cachedTopics)
-	} else if cfg.DisableSubfoldersForTopics {
+	} else if movieMode {
 		slog.Info("No hay archivos en caché; el montaje se actualizará al completar la primera sincronización")
 	} else {
 		slog.Info("No hay temas en caché; el montaje se actualizará al completar la primera sincronización")
@@ -61,7 +65,7 @@ func main() {
 		cfg.ChunkSize,
 		cfg.PrefetchChunks,
 		tgClient.FetchChunk,
-		cfg.DisableSubfoldersForTopics,
+		movieMode,
 	)
 	server, err := fusefs.Mount(cfg.MountPath, rootNode)
 	if err != nil {
@@ -117,7 +121,7 @@ func main() {
 	go func() {
 		defer syncWG.Done()
 		slog.Info("Ejecutando sincronización inicial de archivos...")
-		if err := syncTelegramData(ctx, tgClient, metaStore, cfg.DisableSubfoldersForTopics); err != nil && ctx.Err() == nil {
+		if err := syncTelegramData(ctx, tgClient, metaStore, cfg.ContentType == "movies"); err != nil && ctx.Err() == nil {
 			slog.Warn("Error durante sincronización inicial", "err", err)
 		}
 
@@ -127,7 +131,7 @@ func main() {
 			select {
 			case <-pollTimer.C:
 				slog.Info("Ejecutando polling periódico de actualización...", "interval", cfg.PollInterval)
-				if err := syncTelegramData(ctx, tgClient, metaStore, cfg.DisableSubfoldersForTopics); err != nil {
+				if err := syncTelegramData(ctx, tgClient, metaStore, cfg.ContentType == "movies"); err != nil {
 					slog.Error("Error en sincronización periódica", "err", err)
 				}
 				// El siguiente ciclo se programa al terminar la sincronización para
@@ -162,6 +166,16 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 	extensions := client.IncludedExtensions()
 	slog.Debug("Comenzando sincronización de metadatos", "flat_mode", disableSubfolders, "extensions", extensions)
 	if disableSubfolders {
+		topics, err := client.FetchTopics(ctx)
+		if err != nil {
+			return fmt.Errorf("fallo obteniendo temas: %w", err)
+		}
+		topicsByID := make(map[int]*model.Topic, len(topics))
+		for _, topic := range topics {
+			topicsByID[topic.ID] = topic
+		}
+		partFilesByTopic := make(map[int][]*model.FileItem)
+		rootFiles := make([]*model.FileItem, 0)
 		checkpoint, err := store.LoadSearchCheckpoint()
 		if err != nil {
 			slog.Warn("No se pudo leer el progreso de búsqueda; se iniciará un ciclo nuevo", "err", err)
@@ -196,22 +210,25 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 			}
 			err := client.SearchFilesInPlannedRanges(ctx, extension, checkpoint.StartDate, cutoff, func(from, to int) bool {
 				return checkpoint.Completed[fmt.Sprintf("%s:%d:%d", extension, from, to)]
-			}, func(from, to int, files []*model.FileItem) error {
+			}, func(rangeNumber, totalRanges, from, to int, files []*model.FileItem) error {
 				key := fmt.Sprintf("%s:%d:%d", extension, from, to)
 				for _, file := range files {
-					file.TopicID = 0
+					if _, ok := topicsByID[file.TopicID]; !ok {
+						file.TopicID = 0
+					}
 				}
 				checkpoint.Files[extension] = appendUniqueFiles(checkpoint.Files[extension], files)
 				checkpoint.Completed[key] = true
 				all := flattenCheckpointFiles(checkpoint.Files)
-				store.MergeFlatFiles(all)
+				rootFiles, partFilesByTopic = classifyMovieFiles(all, topicsByID)
+				store.SyncMovieFiles(topics, rootFiles, partFilesByTopic)
 				if err := store.SaveToDisk(); err != nil {
 					return err
 				}
 				if err := store.SaveSearchCheckpoint(checkpoint); err != nil {
 					return err
 				}
-				slog.Info("Rango de búsqueda guardado", "extension", extension, "from", from, "to", to, "files", len(files))
+				slog.Info("Rango de búsqueda guardado", "extension", extension, "rango", fmt.Sprintf("%d/%d", rangeNumber, totalRanges), "from", from, "to", to, "files", len(files))
 				return nil
 			})
 			if err != nil {
@@ -226,7 +243,8 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 			}
 		}
 		files := flattenCheckpointFiles(checkpoint.Files)
-		store.SyncFlatFiles(files)
+		rootFiles, partFilesByTopic = classifyMovieFiles(files, topicsByID)
+		store.SyncMovieFiles(topics, rootFiles, partFilesByTopic)
 		slog.Info("Sincronización plana completada", "total_archivos", len(files), "duration", time.Since(syncStarted))
 		if err := store.SaveToDisk(); err != nil {
 			return err
@@ -355,6 +373,24 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 		slog.Warn("No se pudo borrar el progreso de búsqueda completada", "err", err)
 	}
 	return nil
+}
+
+var moviePartSuffix = regexp.MustCompile(`(?i)(?:\s|[._-])(?:pt|part)\d+$`)
+
+func classifyMovieFiles(files []*model.FileItem, topics map[int]*model.Topic) ([]*model.FileItem, map[int][]*model.FileItem) {
+	root := make([]*model.FileItem, 0, len(files))
+	parts := make(map[int][]*model.FileItem)
+	for _, file := range files {
+		name := file.FileName
+		ext := filepath.Ext(name)
+		base := strings.TrimSuffix(name, ext)
+		if moviePartSuffix.MatchString(base) && topics[file.TopicID] != nil {
+			parts[file.TopicID] = append(parts[file.TopicID], file)
+		} else {
+			root = append(root, file)
+		}
+	}
+	return root, parts
 }
 
 func flattenCheckpointFiles(byExtension map[string][]*model.FileItem) []*model.FileItem {
