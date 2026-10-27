@@ -18,20 +18,21 @@ import (
 )
 
 func main() {
-	// 1. Configurar Logger Estructurado
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
-		Level: slog.LevelInfo,
-	}))
-	slog.SetDefault(logger)
-
-	slog.Info("Iniciando sgmount (Telegram Supergroup FUSE Mount)...")
-
-	// 2. Cargar Configuración desde Entorno
+	// 1. Cargar Configuración desde Entorno
 	cfg, err := config.LoadFromEnv()
 	if err != nil {
 		slog.Error("Fallo crítico cargando configuración", "err", err)
 		os.Exit(1)
 	}
+
+	// 2. Configurar Logger Estructurado
+	logLevel := slog.LevelInfo
+	if cfg.DebugLogs {
+		logLevel = slog.LevelDebug
+	}
+	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
+	slog.SetDefault(logger)
+	slog.Info("Iniciando sgmount (Telegram Supergroup FUSE Mount)...", "debug_logs", cfg.DebugLogs)
 
 	// 3. Inicializar Almacén de Metadatos y Caché LRU de Chunks
 	metaStore := cache.NewMetadataStore(cfg.CacheDir)
@@ -157,39 +158,84 @@ func main() {
 }
 
 func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache.MetadataStore, disableSubfolders bool) error {
+	syncStarted := time.Now()
 	extensions := client.IncludedExtensions()
+	slog.Debug("Comenzando sincronización de metadatos", "flat_mode", disableSubfolders, "extensions", extensions)
 	if disableSubfolders {
-		filesByID := make(map[int64]*model.FileItem)
+		checkpoint, err := store.LoadSearchCheckpoint()
+		if err != nil {
+			slog.Warn("No se pudo leer el progreso de búsqueda; se iniciará un ciclo nuevo", "err", err)
+		}
+		cutoff := int(time.Now().Unix()) + 1
+		if checkpoint == nil || checkpoint.Version != 2 || !checkpoint.FlatMode || checkpoint.ChatID != client.ChatID() || !sameExtensions(checkpoint.Extensions, extensions) {
+			checkpoint = &cache.SearchCheckpoint{Version: 2, ChatID: client.ChatID(), FlatMode: true, StartedAt: time.Now().Unix(), Cutoff: int64(cutoff), Extensions: append([]string(nil), extensions...), Completed: make(map[string]bool), Files: make(map[string][]*model.FileItem)}
+		} else {
+			cutoff = int(checkpoint.Cutoff)
+			if checkpoint.Completed == nil {
+				checkpoint.Completed = make(map[string]bool)
+			}
+			if checkpoint.Files == nil {
+				checkpoint.Files = make(map[string][]*model.FileItem)
+			}
+		}
+		if checkpoint.StartDate == 0 {
+			start, err := client.FindOldestDocumentDate(ctx)
+			if err != nil {
+				return err
+			}
+			checkpoint.StartDate = start
+			if err := store.SaveSearchCheckpoint(checkpoint); err != nil {
+				return err
+			}
+		}
 		for _, extension := range extensions {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
 			default:
 			}
-			files, err := client.SearchFilesByExtension(ctx, extension)
+			err := client.SearchFilesInPlannedRanges(ctx, extension, checkpoint.StartDate, cutoff, func(from, to int) bool {
+				return checkpoint.Completed[fmt.Sprintf("%s:%d:%d", extension, from, to)]
+			}, func(from, to int, files []*model.FileItem) error {
+				key := fmt.Sprintf("%s:%d:%d", extension, from, to)
+				for _, file := range files {
+					file.TopicID = 0
+				}
+				checkpoint.Files[extension] = appendUniqueFiles(checkpoint.Files[extension], files)
+				checkpoint.Completed[key] = true
+				all := flattenCheckpointFiles(checkpoint.Files)
+				store.MergeFlatFiles(all)
+				if err := store.SaveToDisk(); err != nil {
+					return err
+				}
+				if err := store.SaveSearchCheckpoint(checkpoint); err != nil {
+					return err
+				}
+				slog.Info("Rango de búsqueda guardado", "extension", extension, "from", from, "to", to, "files", len(files))
+				return nil
+			})
 			if err != nil {
 				return err
 			}
-			for _, file := range files {
-				if _, exists := filesByID[file.ID]; exists {
-					continue
-				}
-				file.TopicID = 0
-				filesByID[file.ID] = file
-			}
+			files := checkpoint.Files[extension]
+			slog.Debug("Resultados de búsqueda por extensión", "extension", extension, "files", len(files))
 			select {
 			case <-time.After(600 * time.Millisecond):
 			case <-ctx.Done():
 				return ctx.Err()
 			}
 		}
-		files := make([]*model.FileItem, 0, len(filesByID))
-		for _, file := range filesByID {
-			files = append(files, file)
-		}
+		files := flattenCheckpointFiles(checkpoint.Files)
 		store.SyncFlatFiles(files)
-		slog.Info("Sincronización plana completada", "total_archivos", len(files))
-		return store.SaveToDisk()
+		slog.Info("Sincronización plana completada", "total_archivos", len(files), "duration", time.Since(syncStarted))
+		if err := store.SaveToDisk(); err != nil {
+			return err
+		}
+		if err := store.ClearSearchCheckpoint(); err != nil {
+			slog.Warn("No se pudo borrar el progreso de búsqueda completada", "err", err)
+		}
+		slog.Debug("Caché de metadatos guardada", "total_duration", time.Since(syncStarted))
+		return nil
 	}
 
 	topics, err := client.FetchTopics(ctx)
@@ -198,6 +244,7 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 	}
 
 	slog.Info("Temas descubiertos en Telegram", "total_candidatos", len(topics))
+	slog.Debug("Temas disponibles para asociar archivos", "topic_ids", len(topics))
 
 	topicsByID := make(map[int]*model.Topic, len(topics))
 	for _, topic := range topics {
@@ -207,6 +254,33 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 	seenFiles := make(map[int64]map[int]bool)
 	var totalFiles int
 	slog.Info("Buscando mensajes con documentos por extensión", "extensiones", extensions)
+	checkpoint, checkpointErr := store.LoadSearchCheckpoint()
+	if checkpointErr != nil {
+		slog.Warn("No se pudo leer el progreso de búsqueda; se iniciará un ciclo nuevo", "err", checkpointErr)
+	}
+	cutoff := int(time.Now().Unix()) + 1
+	if checkpoint == nil || checkpoint.Version != 2 || checkpoint.FlatMode || checkpoint.ChatID != client.ChatID() || !sameExtensions(checkpoint.Extensions, extensions) {
+		checkpoint = &cache.SearchCheckpoint{Version: 2, ChatID: client.ChatID(), StartedAt: time.Now().Unix(), Cutoff: int64(cutoff), Extensions: append([]string(nil), extensions...), Completed: make(map[string]bool), Files: make(map[string][]*model.FileItem)}
+	} else {
+		cutoff = int(checkpoint.Cutoff)
+		if checkpoint.Completed == nil {
+			checkpoint.Completed = make(map[string]bool)
+		}
+		if checkpoint.Files == nil {
+			checkpoint.Files = make(map[string][]*model.FileItem)
+		}
+		slog.Info("Reanudando sincronización incompleta", "completed_ranges", len(checkpoint.Completed), "cutoff", cutoff)
+	}
+	if checkpoint.StartDate == 0 {
+		start, err := client.FindOldestDocumentDate(ctx)
+		if err != nil {
+			return err
+		}
+		checkpoint.StartDate = start
+		if err := store.SaveSearchCheckpoint(checkpoint); err != nil {
+			return err
+		}
+	}
 
 	for _, extension := range extensions {
 		select {
@@ -214,10 +288,33 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 			return ctx.Err()
 		default:
 		}
-		files, searchErr := client.SearchFilesByExtension(ctx, extension)
+		searchErr := client.SearchFilesInPlannedRanges(ctx, extension, checkpoint.StartDate, cutoff, func(from, to int) bool {
+			return checkpoint.Completed[fmt.Sprintf("%s:%d:%d", extension, from, to)]
+		}, func(from, to int, files []*model.FileItem) error {
+			key := fmt.Sprintf("%s:%d:%d", extension, from, to)
+			checkpoint.Files[extension] = appendUniqueFiles(checkpoint.Files[extension], files)
+			checkpoint.Completed[key] = true
+			partialByTopic := make(map[int][]*model.FileItem)
+			for _, file := range files {
+				if _, ok := topicsByID[file.TopicID]; ok {
+					partialByTopic[file.TopicID] = append(partialByTopic[file.TopicID], file)
+				}
+			}
+			store.MergeState(topics, partialByTopic)
+			if err := store.SaveToDisk(); err != nil {
+				return err
+			}
+			if err := store.SaveSearchCheckpoint(checkpoint); err != nil {
+				return err
+			}
+			slog.Info("Rango de búsqueda guardado", "extension", extension, "from", from, "to", to, "files", len(files))
+			return nil
+		})
 		if searchErr != nil {
 			return searchErr
 		}
+		files := checkpoint.Files[extension]
+		slog.Debug("Resultados de búsqueda por extensión", "extension", extension, "files", len(files))
 		for _, file := range files {
 			if _, topicExists := topicsByID[file.TopicID]; !topicExists {
 				slog.Debug("Mensaje encontrado sin tema incluido", "extension", extension, "topic_id", file.TopicID, "message_id", file.MessageID)
@@ -249,7 +346,53 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 	}
 	// Actualización atómica: solo temas con al menos un archivo compatible
 	store.SyncState(validTopics, topicFilesMap)
-	slog.Info("Sincronización completada exitosamente", "temas_con_contenido", len(validTopics), "total_archivos", totalFiles)
-	_ = store.SaveToDisk()
+	slog.Info("Sincronización completada exitosamente", "temas_con_contenido", len(validTopics), "total_archivos", totalFiles, "duration", time.Since(syncStarted))
+	if err := store.SaveToDisk(); err != nil {
+		return fmt.Errorf("no se pudo guardar la caché de metadatos; se conserva el progreso para reintentar: %w", err)
+	}
+	slog.Debug("Caché de metadatos guardada", "total_duration", time.Since(syncStarted))
+	if err := store.ClearSearchCheckpoint(); err != nil {
+		slog.Warn("No se pudo borrar el progreso de búsqueda completada", "err", err)
+	}
 	return nil
+}
+
+func flattenCheckpointFiles(byExtension map[string][]*model.FileItem) []*model.FileItem {
+	byID := make(map[int64]*model.FileItem)
+	for _, files := range byExtension {
+		for _, file := range files {
+			byID[file.ID] = file
+		}
+	}
+	files := make([]*model.FileItem, 0, len(byID))
+	for _, file := range byID {
+		files = append(files, file)
+	}
+	return files
+}
+
+func appendUniqueFiles(existing, added []*model.FileItem) []*model.FileItem {
+	seen := make(map[int64]bool, len(existing)+len(added))
+	for _, file := range existing {
+		seen[file.ID] = true
+	}
+	for _, file := range added {
+		if !seen[file.ID] {
+			existing = append(existing, file)
+			seen[file.ID] = true
+		}
+	}
+	return existing
+}
+
+func sameExtensions(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

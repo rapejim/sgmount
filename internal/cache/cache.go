@@ -158,6 +158,52 @@ func (s *MetadataStore) SyncFlatFiles(files []*model.FileItem) {
 	}
 }
 
+// MergeFlatFiles exposes newly discovered files while preserving the previous
+// index until a complete scan can safely prune stale entries.
+func (s *MetadataStore) MergeFlatFiles(files []*model.FileItem) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	byID := make(map[int64]*model.FileItem, len(s.filesByTopic[0])+len(files))
+	for _, file := range s.filesByTopic[0] {
+		byID[file.ID] = file
+	}
+	for _, file := range files {
+		byID[file.ID] = file
+		s.filesByID[file.ID] = file
+	}
+	merged := make([]*model.FileItem, 0, len(byID))
+	for _, file := range byID {
+		merged = append(merged, file)
+	}
+	s.filesByTopic[0] = merged
+}
+
+// MergeState adds newly discovered files to the currently mounted index without
+// pruning old entries; pruning is reserved for a completed full synchronization.
+func (s *MetadataStore) MergeState(topics []*model.Topic, filesByTopic map[int][]*model.FileItem) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, topic := range topics {
+		s.topicsByID[topic.ID] = topic
+		s.topicsByName[topic.Title] = topic
+	}
+	for topicID, files := range filesByTopic {
+		byID := make(map[int64]*model.FileItem, len(s.filesByTopic[topicID])+len(files))
+		for _, file := range s.filesByTopic[topicID] {
+			byID[file.ID] = file
+		}
+		for _, file := range files {
+			byID[file.ID] = file
+			s.filesByID[file.ID] = file
+		}
+		merged := make([]*model.FileItem, 0, len(byID))
+		for _, file := range byID {
+			merged = append(merged, file)
+		}
+		s.filesByTopic[topicID] = merged
+	}
+}
+
 // SetTopics actualiza la lista de temas.
 func (s *MetadataStore) SetTopics(topics []*model.Topic) {
 	s.mu.Lock()
@@ -278,6 +324,65 @@ type metadataSnapshot struct {
 	Topics    []*model.Topic            `json:"topics"`
 	Files     map[int][]*model.FileItem `json:"files"`
 	FlatFiles []*model.FileItem         `json:"flat_files,omitempty"`
+}
+
+// SearchCheckpoint stores resumable search progress separately from metadata.json.
+type SearchCheckpoint struct {
+	Version    int                          `json:"version"`
+	ChatID     int64                        `json:"chat_id"`
+	FlatMode   bool                         `json:"flat_mode"`
+	StartedAt  int64                        `json:"started_at"`
+	Cutoff     int64                        `json:"cutoff"`
+	StartDate  int                          `json:"start_date"`
+	Extensions []string                     `json:"extensions"`
+	Completed  map[string]bool              `json:"completed_ranges"`
+	Files      map[string][]*model.FileItem `json:"files_by_extension"`
+}
+
+const searchCheckpointName = "search_progress.json"
+
+func (s *MetadataStore) LoadSearchCheckpoint() (*SearchCheckpoint, error) {
+	if s.cacheDir == "" {
+		return nil, nil
+	}
+	b, err := os.ReadFile(filepath.Join(s.cacheDir, searchCheckpointName))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var cp SearchCheckpoint
+	if err := json.Unmarshal(b, &cp); err != nil {
+		return nil, err
+	}
+	return &cp, nil
+}
+
+func (s *MetadataStore) SaveSearchCheckpoint(cp *SearchCheckpoint) error {
+	if s.cacheDir == "" {
+		return nil
+	}
+	b, err := json.Marshal(cp)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(s.cacheDir, searchCheckpointName)
+	if err := os.WriteFile(path+".tmp", b, 0644); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
+}
+
+func (s *MetadataStore) ClearSearchCheckpoint() error {
+	if s.cacheDir == "" {
+		return nil
+	}
+	err := os.Remove(filepath.Join(s.cacheDir, searchCheckpointName))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
 }
 
 // SaveToDisk guarda un volcado JSON atómico de los metadatos para acelerar arranques en frío.

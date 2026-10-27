@@ -55,6 +55,7 @@ var _ = (gofuse.NodeLookuper)((*RootNode)(nil))
 func (r *RootNode) Readdir(ctx context.Context) (gofuse.DirStream, syscall.Errno) {
 	if r.disableSubfolders {
 		files := rootFilesWithUniqueNames(r.metaStore.GetFilesAtRoot())
+		slog.Debug("Listado FUSE de la raíz plana", "entries", len(files))
 		entries := make([]fuse.DirEntry, 0, len(files))
 		for _, file := range files {
 			entries = append(entries, fuse.DirEntry{Mode: fuse.S_IFREG, Name: file.FileName, Ino: uint64(file.ID)})
@@ -63,6 +64,7 @@ func (r *RootNode) Readdir(ctx context.Context) (gofuse.DirStream, syscall.Errno
 	}
 
 	topics := r.metaStore.GetTopics()
+	slog.Debug("Listado FUSE de temas", "entries", len(topics))
 	entries := make([]fuse.DirEntry, 0, len(topics))
 
 	for _, t := range topics {
@@ -78,9 +80,11 @@ func (r *RootNode) Readdir(ctx context.Context) (gofuse.DirStream, syscall.Errno
 
 // Lookup busca una carpeta correspondiente al nombre de un tema.
 func (r *RootNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*gofuse.Inode, syscall.Errno) {
+	slog.Debug("Búsqueda FUSE en la raíz", "name", name, "flat_mode", r.disableSubfolders)
 	if r.disableSubfolders {
 		for _, file := range rootFilesWithUniqueNames(r.metaStore.GetFilesAtRoot()) {
 			if file.FileName == name {
+				slog.Debug("Archivo encontrado en raíz plana", "name", name, "file_id", file.ID)
 				return r.newFileInode(ctx, file, out)
 			}
 		}
@@ -89,6 +93,7 @@ func (r *RootNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) 
 
 	topic, ok := r.metaStore.GetTopicByName(name)
 	if !ok {
+		slog.Debug("Tema no encontrado en caché FUSE", "name", name)
 		return nil, syscall.ENOENT
 	}
 
@@ -174,6 +179,7 @@ var _ = (gofuse.NodeLookuper)((*TopicNode)(nil))
 // Readdir lista todos los archivos .mkv contenidos en el tema.
 func (tn *TopicNode) Readdir(ctx context.Context) (gofuse.DirStream, syscall.Errno) {
 	files := tn.metaStore.GetFilesForTopic(tn.topic.ID)
+	slog.Debug("Listado FUSE de archivos del tema", "topic_id", tn.topic.ID, "topic", tn.topic.Title, "entries", len(files))
 	entries := make([]fuse.DirEntry, 0, len(files))
 
 	for _, f := range files {
@@ -189,8 +195,10 @@ func (tn *TopicNode) Readdir(ctx context.Context) (gofuse.DirStream, syscall.Err
 
 // Lookup busca un archivo .mkv por su nombre dentro del tema.
 func (tn *TopicNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*gofuse.Inode, syscall.Errno) {
+	slog.Debug("Búsqueda FUSE de archivo", "topic_id", tn.topic.ID, "topic", tn.topic.Title, "name", name)
 	fileItem, ok := tn.metaStore.GetFileByNameInTopic(tn.topic.ID, name)
 	if !ok {
+		slog.Debug("Archivo no encontrado en tema", "topic_id", tn.topic.ID, "name", name)
 		return nil, syscall.ENOENT
 	}
 
@@ -233,6 +241,7 @@ var _ = (gofuse.NodeGetattrer)((*FileNode)(nil))
 
 // Getattr reporta tamaño y permisos para stat y ffprobe de Plex.
 func (fn *FileNode) Getattr(ctx context.Context, fh gofuse.FileHandle, out *fuse.AttrOut) syscall.Errno {
+	slog.Debug("Consulta de atributos FUSE", "file_name", fn.file.FileName, "file_id", fn.file.ID, "size", fn.file.FileSize)
 	out.Mode = fuse.S_IFREG | 0444
 	out.Size = uint64(fn.file.FileSize)
 	out.Ino = uint64(fn.file.ID)
@@ -242,6 +251,7 @@ func (fn *FileNode) Getattr(ctx context.Context, fh gofuse.FileHandle, out *fuse
 
 // Open prepara el descriptor de lectura para el archivo.
 func (fn *FileNode) Open(ctx context.Context, flags uint32) (gofuse.FileHandle, uint32, syscall.Errno) {
+	slog.Debug("Apertura de archivo FUSE", "file_name", fn.file.FileName, "file_id", fn.file.ID, "flags", flags)
 	fn.readerMu.Lock()
 	if fn.reader == nil {
 		fn.reader = stream.NewFileReader(
@@ -266,10 +276,14 @@ var _ = (gofuse.FileReader)((*FileHandle)(nil))
 
 // Read satisface gofuse.FileReader delegando en FileReader.ReadAt.
 func (fh *FileHandle) Read(ctx context.Context, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
+	started := time.Now()
+	slog.Debug("Petición de lectura FUSE", "offset", off, "requested_bytes", len(dest))
 	n, err := fh.reader.ReadAt(dest, off)
 	if err != nil && n == 0 {
+		slog.Debug("Lectura FUSE fallida", "offset", off, "requested_bytes", len(dest), "duration", time.Since(started), "err", err)
 		return nil, syscall.EIO
 	}
+	slog.Debug("Lectura FUSE completada", "offset", off, "requested_bytes", len(dest), "read_bytes", n, "duration", time.Since(started), "err", err)
 	return fuse.ReadResultData(dest[:n]), 0
 }
 
