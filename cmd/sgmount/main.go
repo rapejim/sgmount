@@ -121,19 +121,23 @@ func main() {
 			slog.Warn("Error durante sincronización inicial", "err", err)
 		}
 
-		pollTimer := time.NewTimer(cfg.PollInterval)
-		defer pollTimer.Stop()
 		for {
+			nextPoll := time.Now().Add(cfg.PollInterval)
+			slog.Info("Próxima búsqueda de actualización programada", "at", nextPoll.Format(time.RFC3339))
+			pollTimer := time.NewTimer(time.Until(nextPoll))
 			select {
 			case <-pollTimer.C:
 				slog.Info("Ejecutando polling periódico de actualización...", "interval", cfg.PollInterval)
 				if err := syncTelegramData(ctx, tgClient, metaStore, cfg.DisableSubfoldersForTopics); err != nil {
 					slog.Error("Error en sincronización periódica", "err", err)
 				}
-				// El siguiente ciclo se programa al terminar la sincronización para
-				// evitar que un tick acumulado durante un FLOOD_WAIT la reinicie enseguida.
-				pollTimer.Reset(cfg.PollInterval)
 			case <-ctx.Done():
+				if !pollTimer.Stop() {
+					select {
+					case <-pollTimer.C:
+					default:
+					}
+				}
 				return
 			}
 		}
