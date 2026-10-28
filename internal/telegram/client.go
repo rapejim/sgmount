@@ -612,7 +612,7 @@ func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension strin
 		cutoff = int(time.Now().Unix()) + 1
 	}
 	if start < 0 || start >= cutoff {
-		slog.Info("Búsqueda dividida en rangos", "extension", extension, "total_rangos", 0, "fecha_inicio", start, "fecha_fin", cutoff, "tiempo_a_escanear", 0)
+		slog.Info("Búsqueda dividida en rangos", "extension", extension, "total_rangos", 0, "fecha_inicio", start, "fecha_fin", cutoff, "tiempo_a_escanear", "0 segundos")
 		return nil
 	}
 	month := int((30 * 24 * time.Hour).Seconds())
@@ -664,7 +664,7 @@ func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension strin
 	}
 	startTime := time.Unix(int64(start), 0).UTC()
 	cutoffTime := time.Unix(int64(cutoff), 0).UTC()
-	scanDuration := time.Duration(cutoff-start) * time.Second
+	scanDuration := formatScanDuration(startTime, cutoffTime)
 	slog.Info("Búsqueda dividida en rangos", "extension", extension, "total_rangos", len(ranges), "fecha_inicio", startTime, "fecha_fin", cutoffTime, "tiempo_a_escanear", scanDuration)
 	for i, dateRange := range ranges {
 		if isDone != nil && isDone(dateRange.from, dateRange.to) {
@@ -682,6 +682,54 @@ func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension strin
 		}
 	}
 	return nil
+}
+
+// formatScanDuration expresses the interval using calendar months, followed by
+// the remaining days and clock units. A month is measured from the start date,
+// avoiding an arbitrary fixed number of days per month.
+func formatScanDuration(start, end time.Time) string {
+	if !end.After(start) {
+		return "0 segundos"
+	}
+	months := (end.Year()-start.Year())*12 + int(end.Month()-start.Month())
+	monthEnd := start.AddDate(0, months, 0)
+	if monthEnd.After(end) {
+		months--
+		monthEnd = start.AddDate(0, months, 0)
+	}
+	remaining := end.Sub(monthEnd)
+	days := int(remaining / (24 * time.Hour))
+	remaining -= time.Duration(days) * 24 * time.Hour
+	hours := int(remaining / time.Hour)
+	remaining -= time.Duration(hours) * time.Hour
+	minutes := int(remaining / time.Minute)
+	remaining -= time.Duration(minutes) * time.Minute
+	seconds := int(remaining / time.Second)
+
+	parts := make([]string, 0, 5)
+	if months != 0 {
+		parts = append(parts, unitLabel(months, "mes", "meses"))
+	}
+	if days != 0 {
+		parts = append(parts, unitLabel(days, "día", "días"))
+	}
+	if hours != 0 {
+		parts = append(parts, unitLabel(hours, "hora", "horas"))
+	}
+	if minutes != 0 {
+		parts = append(parts, unitLabel(minutes, "minuto", "minutos"))
+	}
+	if seconds != 0 || len(parts) == 0 {
+		parts = append(parts, unitLabel(seconds, "segundo", "segundos"))
+	}
+	return strings.Join(parts, " ")
+}
+
+func unitLabel(value int, singular, plural string) string {
+	if value == 1 {
+		return fmt.Sprintf("%d %s", value, singular)
+	}
+	return fmt.Sprintf("%d %s", value, plural)
 }
 
 const (
