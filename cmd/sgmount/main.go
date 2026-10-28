@@ -212,7 +212,7 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 				if err := store.SaveSearchCheckpoint(checkpoint); err != nil {
 					return err
 				}
-				slog.Info("Rango de búsqueda guardado", "extension", extension, "rango_numero", rangeNumber, "total_rangos", totalRanges, "from", from, "desde", time.Unix(int64(from), 0).UTC().Format(time.RFC3339), "to", to, "hasta", time.Unix(int64(to), 0).UTC().Format(time.RFC3339), "duracion", formatRangeDuration(from, to), "files", len(files))
+				slog.Info("Rango de búsqueda guardado", "extension", extension, "rango", fmt.Sprintf("%d/%d", rangeNumber, totalRanges), "desde", time.Unix(int64(from), 0).UTC().Format("2006-01-02 15:04:05 UTC"), "hasta", time.Unix(int64(to), 0).UTC().Format("2006-01-02 15:04:05 UTC"), "duracion", formatRangeDuration(from, to), "files", len(files))
 				return nil
 			})
 			if err != nil {
@@ -308,7 +308,7 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 			if err := store.SaveSearchCheckpoint(checkpoint); err != nil {
 				return err
 			}
-			slog.Info("Rango de búsqueda guardado", "extension", extension, "rango_numero", rangeNumber, "total_rangos", totalRanges, "from", from, "desde", time.Unix(int64(from), 0).UTC().Format(time.RFC3339), "to", to, "hasta", time.Unix(int64(to), 0).UTC().Format(time.RFC3339), "duracion", formatRangeDuration(from, to), "files", len(files))
+			slog.Info("Rango de búsqueda guardado", "extension", extension, "rango", fmt.Sprintf("%d/%d", rangeNumber, totalRanges), "desde", time.Unix(int64(from), 0).UTC().Format("2006-01-02 15:04:05 UTC"), "hasta", time.Unix(int64(to), 0).UTC().Format("2006-01-02 15:04:05 UTC"), "duracion", formatRangeDuration(from, to), "files", len(files))
 			return nil
 		})
 		if searchErr != nil {
@@ -362,7 +362,7 @@ func formatRangeDuration(from, to int) string {
 	start := time.Unix(int64(from), 0).UTC()
 	end := time.Unix(int64(to)+1, 0).UTC()
 	if !end.After(start) {
-		return "0 segundos"
+		return "0s"
 	}
 	months := (end.Year()-start.Year())*12 + int(end.Month()-start.Month())
 	monthEnd := start.AddDate(0, months, 0)
@@ -381,19 +381,17 @@ func formatRangeDuration(from, to int) string {
 
 	parts := make([]string, 0, 5)
 	for _, unit := range []struct {
-		value            int
-		singular, plural string
-	}{{months, "mes", "meses"}, {days, "día", "días"}, {hours, "hora", "horas"}, {minutes, "minuto", "minutos"}, {seconds, "segundo", "segundos"}} {
-		if unit.value == 0 && (unit.singular != "segundo" || len(parts) > 0) {
-			continue
+		value  int
+		suffix string
+	}{{months, "M"}, {days, "d"}, {hours, "h"}, {minutes, "m"}, {seconds, "s"}} {
+		if unit.value != 0 {
+			parts = append(parts, fmt.Sprintf("%d%s", unit.value, unit.suffix))
 		}
-		label := unit.plural
-		if unit.value == 1 {
-			label = unit.singular
-		}
-		parts = append(parts, fmt.Sprintf("%d %s", unit.value, label))
 	}
-	return strings.Join(parts, " ")
+	if len(parts) == 0 {
+		return "0s"
+	}
+	return strings.Join(parts, "")
 }
 
 func flattenCheckpointFiles(byExtension map[string][]*model.FileItem) []*model.FileItem {
