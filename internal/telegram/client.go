@@ -580,7 +580,7 @@ func (c *Client) SearchFilesByExtension(ctx context.Context, extension string) (
 	if err != nil {
 		return nil, err
 	}
-	err = c.SearchFilesInPlannedRanges(ctx, extension, start, int(time.Now().Unix())+1, nil, func(_ int, _ int, batch []*model.FileItem) error {
+	err = c.SearchFilesInPlannedRanges(ctx, extension, start, int(time.Now().Unix())+1, nil, func(_, _, _, _ int, batch []*model.FileItem) error {
 		files = append(files, batch...)
 		return nil
 	})
@@ -604,7 +604,7 @@ func (c *Client) SearchFilesByExtension(ctx context.Context, extension string) (
 
 // SearchFilesInPlannedRanges visits the history oldest-first. The callback runs
 // only after a complete range, allowing callers to durably checkpoint progress.
-func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension string, start, cutoff int, isDone func(int, int) bool, onRange func(int, int, []*model.FileItem) error) error {
+func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension string, start, cutoff int, isDone func(int, int) bool, onRange func(int, int, int, int, []*model.FileItem) error) error {
 	if c.peer == nil {
 		return errors.New("peer no configurado")
 	}
@@ -612,6 +612,7 @@ func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension strin
 		cutoff = int(time.Now().Unix()) + 1
 	}
 	if start < 0 || start >= cutoff {
+		slog.Info("Búsqueda dividida en rangos", "extension", extension, "total_rangos", 0, "fecha_inicio", start, "fecha_fin", cutoff, "tiempo_a_escanear", "0s")
 		return nil
 	}
 	month := int((30 * 24 * time.Hour).Seconds())
@@ -631,12 +632,15 @@ func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension strin
 		}
 		boundaries = append(boundaries, cutoff)
 	}
-	var visit func(int, int) error
-	visit = func(from, to int) error {
+	type searchRange struct{ from, to int }
+	ranges := make([]searchRange, 0, len(boundaries)-1)
+	var planRange func(int, int) error
+	planRange = func(from, to int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if isDone != nil && isDone(from, to) {
+			ranges = append(ranges, searchRange{from: from, to: to})
 			return nil
 		}
 		count, known, err := c.countSearchResults(ctx, extension, from, to)
@@ -645,23 +649,76 @@ func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension strin
 		}
 		if known && count >= searchRangeSplitCount && to-from > 60*60 {
 			mid := from + (to-from)/2
-			if err := visit(from, mid); err != nil {
+			if err := planRange(from, mid); err != nil {
 				return err
 			}
-			return visit(mid+1, to)
+			return planRange(mid+1, to)
 		}
-		files, err := c.searchFilesInDateRange(ctx, extension, from, to)
+		ranges = append(ranges, searchRange{from: from, to: to})
+		return nil
+	}
+	for i := 0; i+1 < len(boundaries); i++ {
+		if err := planRange(boundaries[i], boundaries[i+1]-1); err != nil {
+			return err
+		}
+	}
+	startTime := time.Unix(int64(start), 0).UTC()
+	cutoffTime := time.Unix(int64(cutoff), 0).UTC()
+	scanDuration := formatScanDuration(startTime, cutoffTime)
+	slog.Info("Búsqueda dividida en rangos", "extension", extension, "total_rangos", len(ranges), "fecha_inicio", startTime, "fecha_fin", cutoffTime, "tiempo_a_escanear", scanDuration)
+	for i, dateRange := range ranges {
+		if isDone != nil && isDone(dateRange.from, dateRange.to) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		files, err := c.searchFilesInDateRange(ctx, extension, dateRange.from, dateRange.to)
 		if err != nil {
 			return err
 		}
-		return onRange(from, to, files)
-	}
-	for i := 0; i+1 < len(boundaries); i++ {
-		if err := visit(boundaries[i], boundaries[i+1]-1); err != nil {
+		if err := onRange(i+1, len(ranges), dateRange.from, dateRange.to, files); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// formatScanDuration expresses the interval using calendar months, followed by
+// the remaining days and clock units. A month is measured from the start date,
+// avoiding an arbitrary fixed number of days per month.
+func formatScanDuration(start, end time.Time) string {
+	if !end.After(start) {
+		return "0s"
+	}
+	months := (end.Year()-start.Year())*12 + int(end.Month()-start.Month())
+	monthEnd := start.AddDate(0, months, 0)
+	if monthEnd.After(end) {
+		months--
+		monthEnd = start.AddDate(0, months, 0)
+	}
+	remaining := end.Sub(monthEnd)
+	days := int(remaining / (24 * time.Hour))
+	remaining -= time.Duration(days) * 24 * time.Hour
+	hours := int(remaining / time.Hour)
+	remaining -= time.Duration(hours) * time.Hour
+	minutes := int(remaining / time.Minute)
+	remaining -= time.Duration(minutes) * time.Minute
+	seconds := int(remaining / time.Second)
+
+	parts := make([]string, 0, 5)
+	for _, unit := range []struct {
+		value  int
+		suffix string
+	}{{months, "M"}, {days, "d"}, {hours, "h"}, {minutes, "m"}, {seconds, "s"}} {
+		if unit.value != 0 {
+			parts = append(parts, fmt.Sprintf("%d%s", unit.value, unit.suffix))
+		}
+	}
+	if len(parts) == 0 {
+		return "0s"
+	}
+	return strings.Join(parts, "")
 }
 
 const (
