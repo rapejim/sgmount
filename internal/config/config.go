@@ -117,8 +117,9 @@ func LoadFromEnv() (*Config, error) {
 
 	// 6. Tamaño de Chunks MTProto (por defecto 1024 KB = 1 MB)
 	chunkKB := getEnvAsInt("CHUNK_SIZE_KB", 1024)
-	if chunkKB <= 0 || chunkKB%4 != 0 {
-		// MTProto requiere que los chunks sean múltiplos de 4KB (y habitualmente potencia de 2: 128, 256, 512, 1024 KB)
+	chunkBytes := chunkKB * 1024
+	if chunkKB <= 0 || chunkBytes > 1024*1024 || (1024*1024)%chunkBytes != 0 {
+		// Telegram requiere límites de hasta 1 MB que dividan exactamente 1 MB.
 		chunkKB = 1024
 	}
 	cfg.ChunkSize = chunkKB * 1024
