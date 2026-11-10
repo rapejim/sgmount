@@ -15,6 +15,11 @@ import (
 // ChunkFetcherFunc es la función encargada de descargar un chunk específico desde Telegram vía MTProto.
 type ChunkFetcherFunc func(ctx context.Context, file *model.FileItem, partIndex int, chunkSize int) ([]byte, error)
 
+type inFlightChunk struct {
+	done chan struct{}
+	err  error
+}
+
 // FileReader implementa io.ReaderAt optimizado para reproducción multimedia y seeking sobre FUSE.
 type FileReader struct {
 	file           *model.FileItem
@@ -23,7 +28,7 @@ type FileReader struct {
 	cache          *cache.MemoryChunkCache
 	fetcher        ChunkFetcherFunc
 	inflightMu     sync.Mutex
-	inflight       map[int]chan struct{}
+	inflight       map[int]*inFlightChunk
 }
 
 // NewFileReader inicializa un lector para un archivo específico de Telegram.
@@ -43,7 +48,7 @@ func NewFileReader(
 		prefetchChunks: prefetchChunks,
 		cache:          c,
 		fetcher:        fetcher,
-		inflight:       make(map[int]chan struct{}),
+		inflight:       make(map[int]*inFlightChunk),
 	}
 }
 
@@ -123,26 +128,26 @@ func (r *FileReader) getOrFetchChunk(ctx context.Context, partIndex int) ([]byte
 
 	// 2. Control de concurrencia: Evitar que múltiples hilos descarguen el mismo chunk
 	r.inflightMu.Lock()
-	ch, exists := r.inflight[partIndex]
+	flight, exists := r.inflight[partIndex]
 	if exists {
 		r.inflightMu.Unlock()
 		slog.Debug("Esperando descarga compartida de chunk", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex)
-		<-ch // Esperar a que la descarga en curso termine
+		<-flight.done // Esperar a que la descarga en curso termine
 		if data, ok := r.cache.Get(r.file.ID, partIndex); ok {
 			slog.Debug("Chunk compartido disponible en caché", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "bytes", len(data))
 			return data, nil
 		}
-		return nil, fmt.Errorf("chunk %d no encontrado tras espera de descarga concurrente", partIndex)
+		return nil, flight.err
 	}
 
-	ch = make(chan struct{})
-	r.inflight[partIndex] = ch
+	flight = &inFlightChunk{done: make(chan struct{})}
+	r.inflight[partIndex] = flight
 	r.inflightMu.Unlock()
 
 	defer func() {
 		r.inflightMu.Lock()
 		delete(r.inflight, partIndex)
-		close(ch)
+		close(flight.done)
 		r.inflightMu.Unlock()
 	}()
 
@@ -151,6 +156,7 @@ func (r *FileReader) getOrFetchChunk(ctx context.Context, partIndex int) ([]byte
 	slog.Debug("Solicitando chunk a Telegram", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "chunk_size", r.chunkSize)
 	data, err := r.fetcher(ctx, r.file, partIndex, r.chunkSize)
 	if err != nil {
+		flight.err = err
 		slog.Debug("Fallo al descargar chunk", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "duration", time.Since(started), "err", err)
 		return nil, err
 	}
