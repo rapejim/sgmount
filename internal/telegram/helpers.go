@@ -242,6 +242,8 @@ func (c *Client) checkHelperDM(ctx context.Context, bot *Client) error {
 			if _, deleteErr := c.rawAPI.MessagesDeleteMessages(cleanupCtx, &tg.MessagesDeleteMessagesRequest{Revoke: true, ID: []int{startMessageID}}); deleteErr != nil {
 				slog.Warn("No se pudo borrar el mensaje de prueba /start del ayudante", "bot", bot.botUsername, "err", deleteErr)
 			}
+		} else {
+			slog.Warn("No se pudo identificar el mensaje saliente /start para borrarlo", "bot", bot.botUsername)
 		}
 		if archiveErr := c.archiveHelperPeer(cleanupCtx, botPeer); archiveErr != nil {
 			slog.Warn("No se pudo archivar el chat privado del ayudante", "bot", bot.botUsername, "err", archiveErr)
@@ -253,9 +255,6 @@ func (c *Client) checkHelperDM(ctx context.Context, bot *Client) error {
 		select {
 		case message := <-bot.helperHandshake:
 			if strings.Contains(message.Message, nonce) {
-				if message.ID > 0 {
-					startMessageID = message.ID
-				}
 				return nil
 			}
 		case <-timer.C:
@@ -463,10 +462,17 @@ func (c *Client) prepareHelperCopies(ctx context.Context, file *model.FileItem) 
 		wg.Add(1)
 		go func(bot *Client) {
 			defer wg.Done()
-			_, err := c.rawAPI.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{Peer: bot.helperPeer, Media: &tg.InputMediaDocument{ID: &tg.InputDocument{ID: file.ID, AccessHash: file.AccessHash, FileReference: file.FileReference}}, Message: tag, RandomID: time.Now().UnixNano()})
+			sent, err := c.rawAPI.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{Peer: bot.helperPeer, Media: &tg.InputMediaDocument{ID: &tg.InputDocument{ID: file.ID, AccessHash: file.AccessHash, FileReference: file.FileReference}}, Message: tag, RandomID: time.Now().UnixNano()})
 			if err != nil {
 				sendErrors <- fmt.Errorf("@%s: %w", bot.botUsername, err)
-			} else if archiveErr := c.archiveHelperPeer(ctx, bot.helperPeer); archiveErr != nil {
+				return
+			}
+			if id := sentMessageID(sent); id > 0 {
+				c.helperMu.Lock()
+				state.messageID[bot] = id
+				c.helperMu.Unlock()
+			}
+			if archiveErr := c.archiveHelperPeer(ctx, bot.helperPeer); archiveErr != nil {
 				slog.Warn("No se pudo mantener archivado el chat privado del ayudante", "bot", bot.botUsername, "err", archiveErr)
 			}
 		}(bot)
@@ -483,11 +489,10 @@ func (c *Client) prepareHelperCopies(ctx context.Context, file *model.FileItem) 
 	for remaining > 0 {
 		select {
 		case incoming := <-waiter:
-			loc, msgID, ok := locationFromHelperMessage(incoming.message)
+			loc, _, ok := locationFromHelperMessage(incoming.message)
 			if ok {
 				c.helperMu.Lock()
 				state.locations[incoming.bot] = loc
-				state.messageID[incoming.bot] = msgID
 				c.helperMu.Unlock()
 			}
 			remaining--
