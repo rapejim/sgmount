@@ -19,7 +19,7 @@
    - Imágenes Docker ultraligeras y seguras (~25-35 MB) multi-arquitectura (`amd64` y `arm64`).
 
 2. **Autenticación Dual (Bot Token y User Session):**
-   - Compatible con `TELEGRAM_BOT_TOKEN` y `TELEGRAM_STRING_SESSION`.
+   - Compatible con `TELEGRAM_BOT_TOKENS` (lista separada por comas) y `TELEGRAM_STRING_SESSION`.
    - En caso de definirse ambos, **prevalece `TELEGRAM_STRING_SESSION`** (mayor capacidad de archivo hasta 4 GB y mejor ancho de banda), con log informativo al inicio.
    - Variable `TELEGRAM_AUTH_MODE=auto|session|bot` para forzar modo si se desea.
    - Herramienta CLI auxiliar (`cmd/auth`) para generar cómodamente la sesión de usuario de forma guiada (teléfono + SMS + 2FA).
@@ -51,7 +51,7 @@ CACHE_SIZE_MB=1024                    # Tamaño máximo de caché temporal de ch
 TELEGRAM_API_ID=                      # Obtenido en my.telegram.org
 TELEGRAM_API_HASH=                    # Obtenido en my.telegram.org
 TELEGRAM_AUTH_MODE=auto               # auto | session | bot
-TELEGRAM_BOT_TOKEN=                   # Token de bot (si se usa bot)
+TELEGRAM_BOT_TOKENS=                  # Uno o varios tokens separados por comas
 TELEGRAM_STRING_SESSION=              # String session (si se usa cuenta de usuario)
 TELEGRAM_CHAT_ID=                     # ID del supergrupo (ej: -1001234567890)
 

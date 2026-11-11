@@ -13,7 +13,8 @@ Cada tema del chat se proyecta como una carpeta en el sistema de archivos, y den
 - 🚀 **Buffer LRU & Caché de Metadatos:** Almacenamiento local de cabeceras de vídeo y metadatos para acelerar los análisis de `ffprobe` del escáner de Plex y evitar peticiones repetitivas a Telegram.
 - 🛡️ **Prevención de `FLOOD_WAIT`:** Polling periódico espaciado y limitador de velocidad (*throttling*) entre consultas.
 - 👥 **Autenticación Dual (Bot Token / User Session):**
-  - Soporte de **Bot Token** (hasta 2 GB por archivo, despliegue inmediato sin intervención).
+  - Soporte de uno o varios **Bot Token** (hasta 2 GB por archivo, despliegue inmediato sin intervención).
+  - Con varios bots, el arranque valida cada conexión, omite los que no accedan al supergrupo y continúa con los disponibles. Si ninguno tiene acceso, el arranque falla. Las peticiones de metadatos, búsquedas y chunks se distribuyen entre bots.
   - Soporte de **User Session** (hasta 4 GB con cuentas Telegram Premium y velocidades prioritarias).
   - Precedencia automática para User Session cuando ambas credenciales están configuradas.
 - 🚫 **Filtros de Exclusión flexibles:** Excluye temas por ID o por Nombre mediante expresiones separadas por comas.
@@ -28,7 +29,7 @@ Cada tema del chat se proyecta como una carpeta en el sistema de archivos, y den
    - Accede a [my.telegram.org](https://my.telegram.org) con tu número de teléfono.
    - Ve a **API Development Tools** y crea una aplicación para obtener tu `api_id` y `api_hash`.
 2. **Método de Autenticación:**
-   - **Opción A (Bot):** Crea un bot con `@BotFather` para obtener el `BOT_TOKEN`. Recuerda hacer al bot Administrador de tu supergrupo o desactivar el *Group Privacy* (`/setprivacy` -> `Disable`).
+   - **Opción A (Bot):** Crea uno o varios bots con `@BotFather`. Añade cada bot al supergrupo y dale los permisos necesarios. Configura una lista separada por comas en `TELEGRAM_BOT_TOKENS`; el programa usará los que tengan acceso.
    - **Opción B (Usuario):** Genera tu `TELEGRAM_STRING_SESSION` ejecutando `make auth` (o mediante el contenedor con `docker run`).
 3. **ID del Supergrupo:**
    - El ID numérico del foro/supergrupo donde están los temas (normalmente con formato `-100XXXXXXXXXX`).
@@ -56,7 +57,7 @@ nano .env
 | `TELEGRAM_API_ID` | *(Requerido)* | ID de aplicación obtenido en my.telegram.org. |
 | `TELEGRAM_API_HASH` | *(Requerido)* | Hash de aplicación obtenido en my.telegram.org. |
 | `TELEGRAM_AUTH_MODE` | `auto` | Modo de conexión: `auto`, `session` o `bot`. |
-| `TELEGRAM_BOT_TOKEN` | *Opcional* | Token de bot generado con @BotFather (límite 2 GB). |
+| `TELEGRAM_BOT_TOKENS` | *Opcional* | Uno o varios tokens de bot separados por comas. Con varios, las conexiones disponibles atienden peticiones en paralelo. Cada bot debe estar añadido al supergrupo. |
 | `TELEGRAM_STRING_SESSION` | *Opcional* | Cadena de sesión de usuario (soporta hasta 4 GB). |
 | `TELEGRAM_CHAT_ID` | *(Requerido)* | ID del supergrupo / foro de Telegram (ej: `-1001234567890`). |
 | `EXCLUDE_TOPIC_IDS` | *Vacío* | IDs numéricos de temas a excluir separados por comas (ej: `1,2`). |

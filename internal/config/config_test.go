@@ -12,7 +12,7 @@ func TestConfigValidation(t *testing.T) {
 	// Limpiar variables de entorno previas
 	envVars := []string{
 		"MOUNT_PATH", "CACHE_DIR", "CACHE_SIZE_MB", "TELEGRAM_API_ID",
-		"TELEGRAM_API_HASH", "TELEGRAM_AUTH_MODE", "TELEGRAM_BOT_TOKEN",
+		"TELEGRAM_API_HASH", "TELEGRAM_AUTH_MODE", "TELEGRAM_BOT_TOKENS",
 		"TELEGRAM_STRING_SESSION", "TELEGRAM_CHAT_ID", "EXCLUDE_TOPIC_IDS",
 		"EXCLUDE_TOPIC_NAMES", "INCLUDE_EXTENSIONS", "POLL_INTERVAL_MINUTES",
 	}
@@ -30,7 +30,7 @@ func TestConfigValidation(t *testing.T) {
 	os.Setenv("TELEGRAM_API_ID", "12345")
 	os.Setenv("TELEGRAM_API_HASH", "abcdef0123456789")
 	os.Setenv("TELEGRAM_CHAT_ID", "-1001234567890")
-	os.Setenv("TELEGRAM_BOT_TOKEN", "12345:tokenxyz")
+	os.Setenv("TELEGRAM_BOT_TOKENS", "12345:tokenxyz")
 
 	cfg, err := LoadFromEnv()
 	if err != nil {

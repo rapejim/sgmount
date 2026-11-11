@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gotd/td/session"
@@ -50,6 +51,15 @@ type Client struct {
 	oldestMu        sync.Mutex
 	oldestDate      int
 	oldestDateReady bool
+	bots            []*Client
+	botIndex        atomic.Uint64
+}
+
+func (c *Client) nextBot() *Client {
+	if len(c.bots) == 0 {
+		return c
+	}
+	return c.bots[int(c.botIndex.Add(1)-1)%len(c.bots)]
 }
 
 // NewClient inicializa la conexión con Telegram según la configuración.
@@ -69,6 +79,9 @@ func (c *Client) ChatID() int64 { return c.cfg.ChatID }
 // FindOldestDocumentDate checks consecutive message-ID blocks and uses the
 // date of the oldest existing message. The result is cached for polling cycles.
 func (c *Client) FindOldestDocumentDate(ctx context.Context) (int, error) {
+	if len(c.bots) > 0 {
+		return c.nextBot().FindOldestDocumentDate(ctx)
+	}
 	c.oldestMu.Lock()
 	defer c.oldestMu.Unlock()
 	if c.oldestDateReady {
@@ -170,6 +183,9 @@ func messageIDAndDate(message tg.MessageClass) (int, int, bool) {
 
 // Start arranca la conexión MTProto, autentica (bot o sesión) e inicializa el peer del canal.
 func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) error) error {
+	if c.cfg.ActiveAuthMethod() == model.AuthModeBot && len(c.cfg.BotTokens) > 1 {
+		return c.startBots(ctx, onReady)
+	}
 	opts := telegram.Options{}
 
 	authMethod := c.cfg.ActiveAuthMethod()
@@ -212,6 +228,47 @@ func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) er
 	})
 }
 
+func (c *Client) startBots(ctx context.Context, onReady func(context.Context) error) error {
+	type result struct {
+		bot *Client
+		err error
+	}
+	results := make(chan result, len(c.cfg.BotTokens))
+	ready := make(chan *Client, len(c.cfg.BotTokens))
+	for i, token := range c.cfg.BotTokens {
+		botCfg := *c.cfg
+		botCfg.BotTokens = []string{token}
+		bot := NewClient(&botCfg)
+		go func(index int, b *Client) {
+			err := b.Start(ctx, func(inner context.Context) error { ready <- b; <-inner.Done(); return nil })
+			results <- result{bot: b, err: err}
+		}(i, bot)
+	}
+	remaining := len(c.cfg.BotTokens)
+	for remaining > 0 {
+		select {
+		case b := <-ready:
+			c.bots = append(c.bots, b)
+			remaining--
+		case r := <-results:
+			remaining--
+			slog.Error("Bot no disponible en el supergrupo; se continuará con los demás", "err", r.err)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if len(c.bots) == 0 {
+		return fmt.Errorf("ninguno de los %d bots pudo acceder al supergrupo", len(c.cfg.BotTokens))
+	}
+	c.cfg.MultipleBots = len(c.bots) > 1
+	slog.Info("Bots disponibles para Telegram", "bots", len(c.bots), "multiple_bots", c.cfg.MultipleBots)
+	if err := onReady(ctx); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	return nil
+}
+
 func (c *Client) authenticate(ctx context.Context) error {
 	status, err := logTelegramRequest("auth.status", []any{"auth_mode", c.cfg.ActiveAuthMethod()}, func() (*auth.Status, error) {
 		return c.client.Auth().Status(ctx)
@@ -235,7 +292,10 @@ func (c *Client) authenticate(ctx context.Context) error {
 	if authMethod == model.AuthModeBot {
 		slog.Info("Autenticando con Bot Token...")
 		if _, err := logTelegramRequest("auth.importBotAuthorization", []any{"auth_mode", authMethod}, func() (*tg.AuthAuthorization, error) {
-			return c.client.Auth().Bot(ctx, c.cfg.BotToken)
+			if len(c.cfg.BotTokens) == 0 {
+				return nil, errors.New("TELEGRAM_BOT_TOKENS está vacío")
+			}
+			return c.client.Auth().Bot(ctx, c.cfg.BotTokens[0])
 		}); err != nil {
 			return fmt.Errorf("error al iniciar sesión con bot token: %w", err)
 		}
@@ -319,6 +379,9 @@ func (c *Client) resolvePeer(ctx context.Context) error {
 
 // FetchTopics obtiene la lista de temas del foro del supergrupo.
 func (c *Client) FetchTopics(ctx context.Context) ([]*model.Topic, error) {
+	if len(c.bots) > 0 {
+		return c.nextBot().FetchTopics(ctx)
+	}
 	if c.channel == nil {
 		return nil, errors.New("canal de Telegram no inicializado")
 	}
@@ -459,6 +522,9 @@ func retryFloodWait[T any](ctx context.Context, topicID int, topicTitle string, 
 
 // FetchFilesInTopic escanea el historial de mensajes de un tema y extrae los archivos multimedia compatibles.
 func (c *Client) FetchFilesInTopic(ctx context.Context, topicID int, topicTitle string) ([]*model.FileItem, error) {
+	if len(c.bots) > 0 {
+		return c.nextBot().FetchFilesInTopic(ctx, topicID, topicTitle)
+	}
 	if c.peer == nil {
 		return nil, errors.New("peer no configurado")
 	}
@@ -574,6 +640,9 @@ func (c *Client) FetchFilesInTopic(ctx context.Context, topicID int, topicTitle 
 // SearchFilesByExtension finds document messages matching one configured
 // extension. The caller resolves each message's topic against FetchTopics.
 func (c *Client) SearchFilesByExtension(ctx context.Context, extension string) ([]*model.FileItem, error) {
+	if len(c.bots) > 0 {
+		return c.nextBot().SearchFilesByExtension(ctx, extension)
+	}
 	if c.peer == nil {
 		return nil, errors.New("peer no configurado")
 	}
@@ -607,6 +676,9 @@ func (c *Client) SearchFilesByExtension(ctx context.Context, extension string) (
 // SearchFilesInPlannedRanges visits the history oldest-first. The callback runs
 // only after a complete range, allowing callers to durably checkpoint progress.
 func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension string, start, cutoff int, isDone func(int, int) bool, onRange func(int, int, int, int, []*model.FileItem) error) error {
+	if len(c.bots) > 0 {
+		return c.nextBot().SearchFilesInPlannedRanges(ctx, extension, start, cutoff, isDone, onRange)
+	}
 	if c.peer == nil {
 		return errors.New("peer no configurado")
 	}
@@ -855,6 +927,9 @@ func (c *Client) fileFromSearchMessage(message *tg.Message, extension string) *m
 
 // FetchChunk descarga un bloque específico de datos mediante MTProto upload.getFile.
 func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex int, chunkSize int) ([]byte, error) {
+	if len(c.bots) > 0 {
+		return c.nextBot().FetchChunk(ctx, file, partIndex, chunkSize)
+	}
 	offset := int64(partIndex) * int64(chunkSize)
 
 	location := &tg.InputDocumentFileLocation{

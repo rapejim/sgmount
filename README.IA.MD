@@ -83,7 +83,7 @@ sgmount/
 ## 3. Principios Críticos de Telegram MTProto y Manejo de API
 
 ### 3.1. Autenticación y Precedencia
-1. **Doble soporte:** La aplicación acepta tanto `TELEGRAM_STRING_SESSION` como `TELEGRAM_BOT_TOKEN`.
+1. **Doble soporte:** La aplicación acepta tanto `TELEGRAM_STRING_SESSION` como una lista `TELEGRAM_BOT_TOKENS` separada por comas.
 2. **Precedencia:** Si ambas variables existen en el entorno, **prevalece siempre `TELEGRAM_STRING_SESSION`**, a menos que el usuario defina `TELEGRAM_AUTH_MODE=bot`.
 3. **Límite de tamaño:**
    - Bot Token: **Máximo 2 GB** por archivo.
