@@ -4,15 +4,6 @@ import (
 	"time"
 )
 
-// AuthMode define el modo de autenticación con Telegram
-type AuthMode string
-
-const (
-	AuthModeAuto    AuthMode = "auto"
-	AuthModeSession AuthMode = "session"
-	AuthModeBot     AuthMode = "bot"
-)
-
 // Topic representa un tema (Forum Topic / Thread) dentro de un Supergrupo de Telegram.
 type Topic struct {
 	ID        int       `json:"id"`

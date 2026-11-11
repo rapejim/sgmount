@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gotd/td/session"
@@ -41,21 +42,48 @@ func logTelegramRequest[T any](method string, attributes []any, request func() (
 
 // Client envuelve el cliente MTProto de gotd para operaciones con temas, mensajes y streaming.
 type Client struct {
-	cfg             *config.Config
-	client          *telegram.Client
-	rawAPI          *tg.Client
-	downloader      *downloader.Downloader
-	peer            tg.InputPeerClass
-	channel         *tg.InputChannel
-	oldestMu        sync.Mutex
-	oldestDate      int
-	oldestDateReady bool
+	cfg              *config.Config
+	client           *telegram.Client
+	rawAPI           *tg.Client
+	downloader       *downloader.Downloader
+	peer             tg.InputPeerClass
+	channel          *tg.InputChannel
+	oldestMu         sync.Mutex
+	oldestDate       int
+	oldestDateReady  bool
+	helperBots       []*Client
+	botHelpers       bool
+	helperIncoming   chan helperIncoming
+	helperWaiters    map[string]chan helperIncoming
+	helperMu         sync.Mutex
+	helperFiles      map[int64]*helperFileState
+	helperIndex      atomic.Uint64
+	helperSession    []byte
+	helperPeer       tg.InputPeerClass
+	helperHandshake  chan *tg.Message
+	isHelper         bool
+	chunkSemaphore   chan struct{}
+	botUsername      string
+	helperCancel     context.CancelFunc
+	onHelperIncoming func(helperIncoming)
+	chunkMu          sync.Mutex
+	chunkFlights     map[chunkRequestKey]*chunkFlight
+}
+
+type chunkRequestKey struct {
+	fileID               int64
+	partIndex, chunkSize int
+}
+type chunkFlight struct {
+	done chan struct{}
+	data []byte
+	err  error
 }
 
 // NewClient inicializa la conexión con Telegram según la configuración.
 func NewClient(cfg *config.Config) *Client {
 	return &Client{
-		cfg: cfg,
+		cfg: cfg, helperIncoming: make(chan helperIncoming, 256), helperWaiters: make(map[string]chan helperIncoming), helperFiles: make(map[int64]*helperFileState), chunkFlights: make(map[chunkRequestKey]*chunkFlight),
 	}
 }
 
@@ -171,19 +199,13 @@ func messageIDAndDate(message tg.MessageClass) (int, int, bool) {
 // Start arranca la conexión MTProto, autentica (bot o sesión) e inicializa el peer del canal.
 func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) error) error {
 	opts := telegram.Options{}
-
-	authMethod := c.cfg.ActiveAuthMethod()
-
-	if authMethod == model.AuthModeSession && c.cfg.StringSession != "" {
-		sessionBytes, err := base64.StdEncoding.DecodeString(c.cfg.StringSession)
-		if err == nil {
-			storage := &session.StorageMemory{}
-			_ = storage.StoreSession(ctx, sessionBytes)
-			opts.SessionStorage = storage
-		} else {
-			slog.Warn("No se pudo decodificar TELEGRAM_STRING_SESSION como Base64. Se intentará conexión estándar.", "err", err)
-		}
+	sessionBytes, err := base64.StdEncoding.DecodeString(c.cfg.StringSession)
+	if err != nil {
+		return fmt.Errorf("TELEGRAM_STRING_SESSION no es Base64 válido: %w", err)
 	}
+	storage := &session.StorageMemory{}
+	_ = storage.StoreSession(ctx, sessionBytes)
+	opts.SessionStorage = storage
 
 	client := telegram.NewClient(c.cfg.APIID, c.cfg.APIHash, opts)
 	c.client = client
@@ -193,7 +215,7 @@ func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) er
 		c.rawAPI = tg.NewClient(client)
 		c.downloader = downloader.NewDownloader()
 
-		// 1. Autenticación según modo activo
+		// 1. El Userbot es obligatorio para indexar chats e historial.
 		if err := c.authenticate(ctx); err != nil {
 			return fmt.Errorf("fallo de autenticación en Telegram: %w", err)
 		}
@@ -203,24 +225,20 @@ func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) er
 			return fmt.Errorf("fallo resolviendo chat ID %d: %w", c.cfg.ChatID, err)
 		}
 
-		slog.Info("Conexión con Telegram MTProto establecida exitosamente",
-			"auth_mode", authMethod,
-			"chat_id", c.cfg.ChatID,
-		)
+		slog.Info("Conexión con Telegram MTProto establecida exitosamente", "chat_id", c.cfg.ChatID)
+		c.startHelpers(ctx)
 
 		return onReady(ctx)
 	})
 }
 
 func (c *Client) authenticate(ctx context.Context) error {
-	status, err := logTelegramRequest("auth.status", []any{"auth_mode", c.cfg.ActiveAuthMethod()}, func() (*auth.Status, error) {
+	status, err := logTelegramRequest("auth.status", nil, func() (*auth.Status, error) {
 		return c.client.Auth().Status(ctx)
 	})
 	if err != nil {
 		return err
 	}
-
-	authMethod := c.cfg.ActiveAuthMethod()
 
 	if status.Authorized {
 		user, err := logTelegramRequest("users.getUsers.self", nil, func() (*tg.User, error) {
@@ -232,25 +250,10 @@ func (c *Client) authenticate(ctx context.Context) error {
 		}
 	}
 
-	if authMethod == model.AuthModeBot {
-		slog.Info("Autenticando con Bot Token...")
-		if _, err := logTelegramRequest("auth.importBotAuthorization", []any{"auth_mode", authMethod}, func() (*tg.AuthAuthorization, error) {
-			return c.client.Auth().Bot(ctx, c.cfg.BotToken)
-		}); err != nil {
-			return fmt.Errorf("error al iniciar sesión con bot token: %w", err)
-		}
-		slog.Info("Autenticado como Bot correctamente")
-		return nil
+	if !status.Authorized {
+		return errors.New("TELEGRAM_STRING_SESSION no es válida o la sesión ha expirado en Telegram. Ejecute 'make auth' para regenerarla")
 	}
-
-	if authMethod == model.AuthModeSession {
-		if !status.Authorized {
-			return errors.New("TELEGRAM_STRING_SESSION no es válida o la sesión ha expirado en Telegram. Ejecute 'make auth' para regenerarla")
-		}
-		return nil
-	}
-
-	return errors.New("no se pudo determinar un método de autenticación válido")
+	return nil
 }
 
 func (c *Client) resolvePeer(ctx context.Context) error {
@@ -855,48 +858,39 @@ func (c *Client) fileFromSearchMessage(message *tg.Message, extension string) *m
 
 // FetchChunk descarga un bloque específico de datos mediante MTProto upload.getFile.
 func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex int, chunkSize int) ([]byte, error) {
-	offset := int64(partIndex) * int64(chunkSize)
-
-	location := &tg.InputDocumentFileLocation{
-		ID:            file.ID,
-		AccessHash:    file.AccessHash,
-		FileReference: file.FileReference,
-	}
-
-	req := &tg.UploadGetFileRequest{
-		Location: location,
-		Offset:   offset,
-		Limit:    chunkSize,
-	}
-
-	for attempt := 1; ; attempt++ {
-		res, err := logTelegramRequest("upload.getFile", []any{"file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "offset", offset, "limit", chunkSize, "attempt", attempt}, func() (tg.UploadFileClass, error) {
-			return c.rawAPI.UploadGetFile(ctx, req)
-		})
-		if err != nil {
-			if wait, ok := FloodWaitDuration(err); ok {
-				slog.Warn("Telegram FLOOD_WAIT recibido; se reintentará la descarga", "file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "espera", wait, "err", err)
-				timer := time.NewTimer(wait)
-				select {
-				case <-timer.C:
-				case <-ctx.Done():
-					timer.Stop()
-					return nil, ctx.Err()
-				}
-				continue
-			}
-			return nil, fmt.Errorf("error en upload.getFile (part %d): %w", partIndex, err)
-		}
-
-		switch fileRes := res.(type) {
-		case *tg.UploadFile:
-			slog.Debug("Chunk recibido desde Telegram", "file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "bytes", len(fileRes.Bytes))
-			return fileRes.Bytes, nil
-		case *tg.UploadFileCDNRedirect:
-			return nil, errors.New("redirección a CDN no implementada en streaming directo")
-		default:
-			return nil, fmt.Errorf("tipo de respuesta inesperado para getFile: %T", res)
+	key := chunkRequestKey{fileID: file.ID, partIndex: partIndex, chunkSize: chunkSize}
+	c.chunkMu.Lock()
+	if flight := c.chunkFlights[key]; flight != nil {
+		c.chunkMu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.data, flight.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
+	flight := &chunkFlight{done: make(chan struct{})}
+	c.chunkFlights[key] = flight
+	c.chunkMu.Unlock()
+	var data []byte
+	var err error
+	if c.botHelpers {
+		data, err = c.fetchChunkWithHelper(ctx, file, partIndex, chunkSize)
+	} else {
+		data, err = c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
+	}
+	c.chunkMu.Lock()
+	flight.data, flight.err = data, err
+	delete(c.chunkFlights, key)
+	close(flight.done)
+	c.chunkMu.Unlock()
+	return data, err
+}
 
+// HelperParallelism lets FUSE pipeline chunks only when multiple helpers are ready.
+func (c *Client) HelperParallelism() int {
+	if !c.botHelpers {
+		return 1
+	}
+	return len(c.helperBots)
 }

@@ -3,15 +3,12 @@ package config
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/rapejim/sgmount/internal/model"
 )
 
 // Config almacena toda la configuración de la aplicación obtenida desde variables de entorno.
@@ -24,12 +21,12 @@ type Config struct {
 	DebugLogs                  bool
 
 	// Credenciales de Telegram MTProto
-	APIID         int
-	APIHash       string
-	AuthMode      model.AuthMode
-	BotToken      string
-	StringSession string
-	ChatID        int64
+	APIID                int
+	APIHash              string
+	BotTokens            []string
+	StringSession        string
+	ChatID               int64
+	BotHelperIdleTimeout time.Duration
 
 	// Filtros y Exclusiones
 	ExcludeTopicIDs   map[int]bool
@@ -50,14 +47,22 @@ func LoadFromEnv() (*Config, error) {
 		CacheSizeMB:                getEnvAsInt("CACHE_SIZE_MB", 1024),
 		DisableSubfoldersForTopics: getEnvAsBool("DISABLE_SUBFOLDERS_FOR_TOPICS", false),
 		DebugLogs:                  getEnvAsBool("DEBUG_LOGS", false),
-		AuthMode:                   model.AuthMode(strings.ToLower(getEnvOrDefault("TELEGRAM_AUTH_MODE", "auto"))),
-		BotToken:                   strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN")),
 		StringSession:              strings.TrimSpace(os.Getenv("TELEGRAM_STRING_SESSION")),
 		APIHash:                    strings.TrimSpace(os.Getenv("TELEGRAM_API_HASH")),
 		ExcludeTopicIDs:            make(map[int]bool),
 		ExcludeTopicNames:          make(map[string]bool),
 		IncludeExtensions:          make(map[string]bool),
 		PrefetchChunks:             getEnvAsInt("PREFETCH_CHUNKS", 8),
+	}
+	idleMinutes := getEnvAsInt("BOT_HELPER_IDLE_TIMEOUT_MINUTES", 15)
+	if idleMinutes < 1 {
+		idleMinutes = 15
+	}
+	cfg.BotHelperIdleTimeout = time.Duration(idleMinutes) * time.Minute
+	for _, token := range strings.Split(os.Getenv("TELEGRAM_BOT_TOKENS"), ",") {
+		if token = strings.TrimSpace(token); token != "" {
+			cfg.BotTokens = append(cfg.BotTokens, token)
+		}
 	}
 
 	// 1. Validar API_ID
@@ -87,25 +92,9 @@ func LoadFromEnv() (*Config, error) {
 	}
 	cfg.ChatID = chatID
 
-	// 4. Validar Método de Autenticación
-	switch cfg.AuthMode {
-	case model.AuthModeAuto, "":
-		cfg.AuthMode = model.AuthModeAuto
-		if cfg.StringSession != "" && cfg.BotToken != "" {
-			slog.Info("Detectadas tanto TELEGRAM_STRING_SESSION como TELEGRAM_BOT_TOKEN en modo auto. Prevalece Sesión de Usuario (hasta 4GB y mayor velocidad).")
-		} else if cfg.StringSession == "" && cfg.BotToken == "" {
-			return nil, errors.New("debe proporcionar al menos TELEGRAM_STRING_SESSION o TELEGRAM_BOT_TOKEN")
-		}
-	case model.AuthModeSession:
-		if cfg.StringSession == "" {
-			return nil, errors.New("TELEGRAM_AUTH_MODE está configurado en 'session' pero TELEGRAM_STRING_SESSION está vacío")
-		}
-	case model.AuthModeBot:
-		if cfg.BotToken == "" {
-			return nil, errors.New("TELEGRAM_AUTH_MODE está configurado en 'bot' pero TELEGRAM_BOT_TOKEN está vacío")
-		}
-	default:
-		return nil, fmt.Errorf("TELEGRAM_AUTH_MODE no reconocido: %s (use 'auto', 'session' o 'bot')", cfg.AuthMode)
+	// La indexación completa del grupo requiere una sesión de usuario.
+	if cfg.StringSession == "" {
+		return nil, errors.New("variable de entorno requerida faltante: TELEGRAM_STRING_SESSION (obligatoria para indexar Telegram)")
 	}
 
 	// 5. Intervalo de Polling
@@ -182,21 +171,6 @@ func (c *Config) IncludedExtensions() []string {
 	}
 	sort.Strings(extensions)
 	return extensions
-}
-
-// ActiveAuthMethod retorna el método efectivo que se usará para conectar con Telegram.
-func (c *Config) ActiveAuthMethod() model.AuthMode {
-	if c.AuthMode == model.AuthModeSession {
-		return model.AuthModeSession
-	}
-	if c.AuthMode == model.AuthModeBot {
-		return model.AuthModeBot
-	}
-	// Modo Auto:
-	if c.StringSession != "" {
-		return model.AuthModeSession
-	}
-	return model.AuthModeBot
 }
 
 func getEnvOrDefault(key, fallback string) string {

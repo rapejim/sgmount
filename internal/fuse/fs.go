@@ -21,12 +21,13 @@ import (
 // RootNode representa la raíz del sistema de archivos FUSE (/mnt/telegram).
 type RootNode struct {
 	gofuse.Inode
-	metaStore         *cache.MetadataStore
-	chunkCache        *cache.MemoryChunkCache
-	chunkSize         int
-	prefetchChunks    int
-	fetcher           stream.ChunkFetcherFunc
-	disableSubfolders bool
+	metaStore           *cache.MetadataStore
+	chunkCache          *cache.MemoryChunkCache
+	chunkSize           int
+	prefetchChunks      int
+	fetcher             stream.ChunkFetcherFunc
+	prefetchParallelism func() int
+	disableSubfolders   bool
 }
 
 // NewRootNode crea la raíz del sistema de archivos.
@@ -37,14 +38,20 @@ func NewRootNode(
 	prefetchChunks int,
 	fetcher stream.ChunkFetcherFunc,
 	disableSubfolders bool,
+	parallelism ...func() int,
 ) *RootNode {
+	var getParallelism func() int
+	if len(parallelism) > 0 {
+		getParallelism = parallelism[0]
+	}
 	return &RootNode{
-		metaStore:         metaStore,
-		chunkCache:        chunkCache,
-		chunkSize:         chunkSize,
-		prefetchChunks:    prefetchChunks,
-		fetcher:           fetcher,
-		disableSubfolders: disableSubfolders,
+		metaStore:           metaStore,
+		chunkCache:          chunkCache,
+		chunkSize:           chunkSize,
+		prefetchChunks:      prefetchChunks,
+		fetcher:             fetcher,
+		disableSubfolders:   disableSubfolders,
+		prefetchParallelism: getParallelism,
 	}
 }
 
@@ -101,12 +108,13 @@ func (r *RootNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) 
 	out.Ino = uint64(topic.ID + 1000)
 
 	topicNode := &TopicNode{
-		topic:          topic,
-		metaStore:      r.metaStore,
-		chunkCache:     r.chunkCache,
-		chunkSize:      r.chunkSize,
-		prefetchChunks: r.prefetchChunks,
-		fetcher:        r.fetcher,
+		topic:               topic,
+		metaStore:           r.metaStore,
+		chunkCache:          r.chunkCache,
+		chunkSize:           r.chunkSize,
+		prefetchChunks:      r.prefetchChunks,
+		fetcher:             r.fetcher,
+		prefetchParallelism: r.prefetchParallelism,
 	}
 
 	ch := r.NewInode(ctx, topicNode, gofuse.StableAttr{
@@ -129,7 +137,7 @@ func (r *RootNode) newFileInode(ctx context.Context, file *model.FileItem, out *
 func (r *RootNode) newFileNode(file *model.FileItem) *FileNode {
 	return &FileNode{
 		file: file, chunkSize: r.chunkSize, prefetchChunks: r.prefetchChunks,
-		chunkCache: r.chunkCache, fetcher: r.fetcher,
+		chunkCache: r.chunkCache, fetcher: r.fetcher, prefetchParallelism: r.prefetchParallelism,
 	}
 }
 
@@ -165,12 +173,13 @@ func rootFilesWithUniqueNames(files []*model.FileItem) []*model.FileItem {
 // TopicNode representa una carpeta de tema de foro en Telegram.
 type TopicNode struct {
 	gofuse.Inode
-	topic          *model.Topic
-	metaStore      *cache.MetadataStore
-	chunkCache     *cache.MemoryChunkCache
-	chunkSize      int
-	prefetchChunks int
-	fetcher        stream.ChunkFetcherFunc
+	topic               *model.Topic
+	metaStore           *cache.MetadataStore
+	chunkCache          *cache.MemoryChunkCache
+	chunkSize           int
+	prefetchChunks      int
+	fetcher             stream.ChunkFetcherFunc
+	prefetchParallelism func() int
 }
 
 var _ = (gofuse.NodeReaddirer)((*TopicNode)(nil))
@@ -208,11 +217,12 @@ func (tn *TopicNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut
 	out.SetTimes(&fileItem.Date, &fileItem.Date, nil)
 
 	fileNode := &FileNode{
-		file:           fileItem,
-		chunkSize:      tn.chunkSize,
-		prefetchChunks: tn.prefetchChunks,
-		chunkCache:     tn.chunkCache,
-		fetcher:        tn.fetcher,
+		file:                fileItem,
+		chunkSize:           tn.chunkSize,
+		prefetchChunks:      tn.prefetchChunks,
+		chunkCache:          tn.chunkCache,
+		fetcher:             tn.fetcher,
+		prefetchParallelism: tn.prefetchParallelism,
 	}
 
 	ch := tn.NewInode(ctx, fileNode, gofuse.StableAttr{
@@ -226,11 +236,12 @@ func (tn *TopicNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut
 // FileNode representa un archivo multimedia virtual respaldado por Telegram.
 type FileNode struct {
 	gofuse.Inode
-	file           *model.FileItem
-	chunkSize      int
-	prefetchChunks int
-	chunkCache     *cache.MemoryChunkCache
-	fetcher        stream.ChunkFetcherFunc
+	file                *model.FileItem
+	chunkSize           int
+	prefetchChunks      int
+	chunkCache          *cache.MemoryChunkCache
+	fetcher             stream.ChunkFetcherFunc
+	prefetchParallelism func() int
 
 	readerMu sync.Mutex
 	reader   *stream.FileReader
@@ -260,6 +271,7 @@ func (fn *FileNode) Open(ctx context.Context, flags uint32) (gofuse.FileHandle, 
 			fn.prefetchChunks,
 			fn.chunkCache,
 			fn.fetcher,
+			fn.prefetchParallelism,
 		)
 	}
 	fn.readerMu.Unlock()
