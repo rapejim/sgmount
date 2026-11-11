@@ -62,14 +62,14 @@ sgmount/
 ├── internal/
 │   ├── model/model.go         # Entidades del dominio: Topic, FileItem y ubicaciones de archivos.
 │   ├── config/config.go       # Parsing y validación estricta de variables de entorno.
-│   │   └── config_test.go     # Tests unitarios de exclusión de temas, extensiones y modos de auth.
+│   │   └── config_test.go     # Tests unitarios de exclusión de temas y extensiones.
 │   ├── cache/cache.go         # Capa de almacenamiento: MemoryChunkCache (LRU de bloques) y
 │   │   │                      # MetadataStore (árbol temas/archivos con persistencia JSON).
 │   │   └── cache_test.go      # Tests de desalojo LRU y serialización/deserialización atómica.
 │   ├── stream/reader.go       # Implementación de io.ReaderAt: mapeo de offsets arbitrarios a chunks
 │   │   │                      # de 1MB, deduplicación de descargas concurrentes y prefetcher.
 │   │   └── reader_test.go     # Tests de solapamiento de límites de chunks, EOF y simulación.
-│   ├── telegram/client.go     # Adaptador MTProto sobre gotd/td: autenticación bot/usuario,
+│   ├── telegram/client.go     # Adaptador MTProto sobre gotd/td: sesión de usuario y bots ayudantes,
 │   │                          # resolución de peer, escaneo de temas y descarga upload.getFile.
 │   └── fuse/fs.go             # Adaptador FUSE con go-fuse/v2: RootNode (carpetas de temas),
 │                              # TopicNode (ficheros .mkv), FileNode y FileHandle (ReadAt).

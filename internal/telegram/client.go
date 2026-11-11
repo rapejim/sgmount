@@ -225,7 +225,7 @@ func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) er
 			return fmt.Errorf("fallo resolviendo chat ID %d: %w", c.cfg.ChatID, err)
 		}
 
-		slog.Info("Conexión con Telegram MTProto establecida exitosamente", "auth_mode", "session", "chat_id", c.cfg.ChatID)
+		slog.Info("Conexión con Telegram MTProto establecida exitosamente", "chat_id", c.cfg.ChatID)
 		c.startHelpers(ctx)
 
 		return onReady(ctx)
@@ -233,7 +233,7 @@ func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) er
 }
 
 func (c *Client) authenticate(ctx context.Context) error {
-	status, err := logTelegramRequest("auth.status", []any{"auth_mode", "session"}, func() (*auth.Status, error) {
+	status, err := logTelegramRequest("auth.status", nil, func() (*auth.Status, error) {
 		return c.client.Auth().Status(ctx)
 	})
 	if err != nil {
