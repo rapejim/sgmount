@@ -406,8 +406,11 @@ func FloodWaitDuration(err error) (time.Duration, bool) {
 	if err == nil {
 		return 0, false
 	}
-	const marker = "FLOOD_WAIT"
 	message := err.Error()
+	marker := "FLOOD_WAIT"
+	if strings.Contains(message, "FLOOD_PREMIUM_WAIT") {
+		marker = "FLOOD_PREMIUM_WAIT"
+	}
 	index := strings.Index(message, marker)
 	if index < 0 {
 		return 0, false
@@ -442,8 +445,7 @@ func retryFloodWait[T any](ctx context.Context, topicID int, topicTitle string, 
 		if !isFloodWait {
 			return result, err
 		}
-		wait += 1 * time.Second
-		slog.Warn("Telegram FLOOD_WAIT recibido; se reintentará la misma petición", "topic_id", topicID, "title", topicTitle, "espera", wait)
+		slog.Warn("Telegram ha limitado temporalmente la petición; se reintentará", "topic_id", topicID, "title", topicTitle, "espera", wait, "err", err)
 		timer := time.NewTimer(wait)
 		select {
 		case <-timer.C:
@@ -867,20 +869,21 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 		Limit:    chunkSize,
 	}
 
-	var maxRetries = 3
-	for attempt := 0; attempt < maxRetries; attempt++ {
-		res, err := logTelegramRequest("upload.getFile", []any{"file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "offset", offset, "limit", chunkSize, "attempt", attempt + 1, "max_attempts", maxRetries}, func() (tg.UploadFileClass, error) {
+	for attempt := 1; ; attempt++ {
+		res, err := logTelegramRequest("upload.getFile", []any{"file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "offset", offset, "limit", chunkSize, "attempt", attempt}, func() (tg.UploadFileClass, error) {
 			return c.rawAPI.UploadGetFile(ctx, req)
 		})
 		if err != nil {
 			if wait, ok := FloodWaitDuration(err); ok {
-				slog.Warn("Telegram FLOOD_WAIT recibido, pausando peticiones", "file_name", file.FileName, "espera", wait)
+				slog.Warn("Telegram FLOOD_WAIT recibido; se reintentará la descarga", "file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "espera", wait, "err", err)
+				timer := time.NewTimer(wait)
 				select {
-				case <-time.After(wait):
-					continue
+				case <-timer.C:
 				case <-ctx.Done():
+					timer.Stop()
 					return nil, ctx.Err()
 				}
+				continue
 			}
 			return nil, fmt.Errorf("error en upload.getFile (part %d): %w", partIndex, err)
 		}
@@ -896,5 +899,4 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 		}
 	}
 
-	return nil, fmt.Errorf("se superaron los reintentos para descargar el chunk %d", partIndex)
 }
