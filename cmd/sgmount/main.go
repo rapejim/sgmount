@@ -63,6 +63,7 @@ func main() {
 		cfg.PrefetchChunks,
 		tgClient.FetchChunk,
 		cfg.DisableSubfoldersForTopics,
+		tgClient.HelperParallelism,
 	)
 	server, err := fusefs.Mount(cfg.MountPath, rootNode)
 	if err != nil {

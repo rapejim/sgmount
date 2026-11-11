@@ -1,0 +1,481 @@
+package telegram
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/tg"
+	"github.com/rapejim/sgmount/internal/model"
+)
+
+const helperCaptionPrefix = "sgm1_"
+
+type helperIncoming struct {
+	bot     *Client
+	message *tg.Message
+}
+
+type helperFileState struct {
+	tag        string
+	locations  map[*Client]*helperLocation
+	messageID  map[*Client]int
+	ready      chan struct{}
+	prepared   bool
+	prepareErr error
+	active     int
+	lastUsed   time.Time
+	timer      *time.Timer
+}
+
+type helperLocation struct {
+	id            int64
+	accessHash    int64
+	fileReference []byte
+}
+
+// startHelpers tests the private user-to-bot path with a real incoming update.
+// Failure is non-fatal: all reads continue to use the user session.
+func (c *Client) startHelpers(ctx context.Context) {
+	if len(c.cfg.BotTokens) == 0 {
+		slog.Info("No hay bots ayudantes configurados; el Userbot descargará los chunks")
+		return
+	}
+	type helperResult struct {
+		bot *Client
+		err error
+	}
+	results := make(chan helperResult, len(c.cfg.BotTokens))
+	for _, token := range c.cfg.BotTokens {
+		botCfg := *c.cfg
+		botCfg.BotTokens = []string{token}
+		bot := NewClient(&botCfg)
+		bot.isHelper = true
+		bot.chunkSemaphore = make(chan struct{}, 1)
+		botCtx, cancel := context.WithCancel(ctx)
+		bot.helperCancel = cancel
+		bot.onHelperIncoming = c.routeHelperIncoming
+		bot.helperHandshake = make(chan *tg.Message, 8)
+		go func(b *Client) {
+			reported := false
+			err := b.runHelper(botCtx, func() error {
+				if err := c.checkHelperDM(botCtx, b); err != nil {
+					return err
+				}
+				results <- helperResult{bot: b}
+				reported = true
+				<-botCtx.Done()
+				return nil
+			})
+			if !reported && err != nil && ctx.Err() == nil {
+				results <- helperResult{err: err}
+			}
+		}(bot)
+	}
+	for remaining := len(c.cfg.BotTokens); remaining > 0; remaining-- {
+		select {
+		case result := <-results:
+			if result.err != nil {
+				slog.Warn("Bot ayudante no disponible en el chat privado con el Userbot; se omitirá", "err", result.err)
+				continue
+			}
+			bot := result.bot
+			c.helperBots = append(c.helperBots, bot)
+			slog.Info("Bot ayudante disponible", "bot", bot.botUsername)
+		case <-ctx.Done():
+			for _, bot := range c.helperBots {
+				if bot.helperCancel != nil {
+					bot.helperCancel()
+				}
+			}
+			return
+		}
+	}
+	c.botHelpers = len(c.helperBots) > 0
+	if !c.botHelpers {
+		slog.Error("Ningún bot ayudante pudo recibir mensajes privados del Userbot; se usará únicamente la sesión de usuario")
+		return
+	}
+	slog.Info("Descarga asistida por bots activada", "bots", len(c.helperBots), "idle_timeout", c.cfg.BotHelperIdleTimeout)
+}
+
+func (c *Client) runHelper(ctx context.Context, onReady func() error) error {
+	opts := telegram.Options{UpdateHandler: telegram.UpdateHandlerFunc(func(_ context.Context, updates tg.UpdatesClass) error {
+		for _, message := range helperMessages(updates) {
+			if message == nil || message.Out {
+				continue
+			}
+			incoming := helperIncoming{bot: c, message: message}
+			if c.onHelperIncoming != nil {
+				c.onHelperIncoming(incoming)
+			} else {
+				select {
+				case c.helperIncoming <- incoming:
+				default:
+					slog.Warn("Se descartó una actualización entrante del bot ayudante", "bot", c.botUsername)
+				}
+			}
+		}
+		return nil
+	})}
+	c.client = telegram.NewClient(c.cfg.APIID, c.cfg.APIHash, opts)
+	return c.client.Run(ctx, func(ctx context.Context) error {
+		c.rawAPI = tg.NewClient(c.client)
+		if _, err := c.client.Auth().Bot(ctx, c.cfg.BotTokens[0]); err != nil {
+			return fmt.Errorf("autenticación del bot: %w", err)
+		}
+		self, err := c.client.Self(ctx)
+		if err != nil {
+			return fmt.Errorf("resolución de identidad del bot: %w", err)
+		}
+		c.botUsername = self.Username
+		if c.botUsername == "" {
+			return errors.New("el bot no tiene username público")
+		}
+		return onReady()
+	})
+}
+
+func (c *Client) routeHelperIncoming(incoming helperIncoming) {
+	caption := strings.TrimSpace(incoming.message.Message)
+	if strings.HasPrefix(caption, "/start ") && incoming.bot.helperHandshake != nil {
+		select {
+		case incoming.bot.helperHandshake <- incoming.message:
+		default:
+		}
+		return
+	}
+	c.helperMu.Lock()
+	waiter := c.helperWaiters[caption]
+	c.helperMu.Unlock()
+	if waiter != nil {
+		select {
+		case waiter <- incoming:
+		default:
+		}
+		return
+	}
+	select {
+	case c.helperIncoming <- incoming:
+	default:
+		slog.Warn("Se descartó una actualización entrante del bot ayudante", "bot", incoming.bot.botUsername)
+	}
+}
+
+func helperMessages(updates tg.UpdatesClass) []*tg.Message {
+	var result []*tg.Message
+	var add func(tg.UpdateClass)
+	add = func(update tg.UpdateClass) {
+		if value, ok := update.(*tg.UpdateNewMessage); ok {
+			if message, ok := value.Message.(*tg.Message); ok {
+				result = append(result, message)
+			}
+		}
+	}
+	switch value := updates.(type) {
+	case *tg.Updates:
+		for _, update := range value.Updates {
+			add(update)
+		}
+	case *tg.UpdatesCombined:
+		for _, update := range value.Updates {
+			add(update)
+		}
+	case *tg.UpdateShort:
+		add(value.Update)
+	case *tg.UpdateShortMessage:
+		result = append(result, &tg.Message{ID: value.ID, Message: value.Message, Out: value.Out, PeerID: &tg.PeerUser{UserID: value.UserID}})
+	}
+	return result
+}
+
+func (c *Client) checkHelperDM(ctx context.Context, bot *Client) error {
+	resolved, err := c.rawAPI.ContactsResolveUsername(ctx, bot.botUsername)
+	if err != nil {
+		return fmt.Errorf("resolver @%s desde el Userbot: %w", bot.botUsername, err)
+	}
+	var botPeer tg.InputPeerClass
+	for _, user := range resolved.Users {
+		if u, ok := user.(*tg.User); ok && u.Username == bot.botUsername {
+			botPeer = &tg.InputPeerUser{UserID: u.ID, AccessHash: u.AccessHash}
+			break
+		}
+	}
+	if botPeer == nil {
+		return fmt.Errorf("Telegram no devolvió el peer de @%s", bot.botUsername)
+	}
+	bot.helperPeer = botPeer
+	var nonceBytes [12]byte
+	if _, err := rand.Read(nonceBytes[:]); err != nil {
+		return err
+	}
+	nonce := hex.EncodeToString(nonceBytes[:])
+	text := "/start " + nonce
+	_, err = logTelegramRequest("messages.sendMessage.helper_handshake", []any{"bot", bot.botUsername}, func() (tg.UpdatesClass, error) {
+		return c.rawAPI.MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{Peer: botPeer, Message: text, RandomID: time.Now().UnixNano()})
+	})
+	if err != nil {
+		return fmt.Errorf("enviar prueba privada: %w", err)
+	}
+	timer := time.NewTimer(12 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case message := <-bot.helperHandshake:
+			if strings.Contains(message.Message, nonce) {
+				return nil
+			}
+		case <-timer.C:
+			return errors.New("el bot no recibió la prueba privada del Userbot en 12 segundos")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem, partIndex, chunkSize int) ([]byte, error) {
+	state, err := c.prepareHelperCopies(ctx, file)
+	if err != nil || state == nil || len(state.locations) == 0 {
+		return c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
+	}
+	c.helperMu.Lock()
+	state.active++
+	state.lastUsed = time.Now()
+	c.armHelperCleanup(file.ID, state)
+	c.helperMu.Unlock()
+	defer func() {
+		c.helperMu.Lock()
+		state.active--
+		state.lastUsed = time.Now()
+		c.armHelperCleanup(file.ID, state)
+		c.helperMu.Unlock()
+	}()
+	bots := make([]*Client, 0, len(state.locations))
+	for bot := range state.locations {
+		bots = append(bots, bot)
+	}
+	start := int(c.helperIndex.Add(1)-1) % len(bots)
+	var last error
+	for i := 0; i < len(bots); i++ {
+		bot := bots[(start+i)%len(bots)]
+		loc := state.locations[bot]
+		data, fetchErr := bot.fetchChunkAt(ctx, file, partIndex, chunkSize, loc)
+		if fetchErr == nil {
+			return data, nil
+		}
+		last = fetchErr
+		slog.Warn("Falló un bot al descargar un chunk; se probará otro", "bot", bot.botUsername, "file", file.FileName, "part", partIndex, "err", fetchErr)
+	}
+	if data, userErr := c.fetchChunkWithUser(ctx, file, partIndex, chunkSize); userErr == nil {
+		return data, nil
+	} else if last != nil {
+		return nil, fmt.Errorf("descarga con bots (%v) y Userbot (%w)", last, userErr)
+	} else {
+		return nil, userErr
+	}
+}
+
+func (c *Client) fetchChunkWithUser(ctx context.Context, file *model.FileItem, partIndex, chunkSize int) ([]byte, error) {
+	return c.fetchChunkAt(ctx, file, partIndex, chunkSize, &helperLocation{id: file.ID, accessHash: file.AccessHash, fileReference: file.FileReference})
+}
+
+func (c *Client) fetchChunkAt(ctx context.Context, file *model.FileItem, partIndex, chunkSize int, loc *helperLocation) ([]byte, error) {
+	if c.isHelper {
+		select {
+		case c.chunkSemaphore <- struct{}{}:
+			defer func() { <-c.chunkSemaphore }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	offset := int64(partIndex) * int64(chunkSize)
+	req := &tg.UploadGetFileRequest{Location: &tg.InputDocumentFileLocation{ID: loc.id, AccessHash: loc.accessHash, FileReference: loc.fileReference}, Offset: offset, Limit: chunkSize}
+	for attempt := 1; ; attempt++ {
+		res, err := logTelegramRequest("upload.getFile", []any{"file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "attempt", attempt}, func() (tg.UploadFileClass, error) { return c.rawAPI.UploadGetFile(ctx, req) })
+		if err != nil {
+			if wait, ok := FloodWaitDuration(err); ok {
+				if c.isHelper {
+					return nil, err
+				}
+				timer := time.NewTimer(wait)
+				select {
+				case <-timer.C:
+					continue
+				case <-ctx.Done():
+					timer.Stop()
+					return nil, ctx.Err()
+				}
+			}
+			return nil, err
+		}
+		switch value := res.(type) {
+		case *tg.UploadFile:
+			return value.Bytes, nil
+		case *tg.UploadFileCDNRedirect:
+			return nil, errors.New("redirección a CDN no implementada")
+		default:
+			return nil, fmt.Errorf("tipo inesperado en upload.getFile: %T", res)
+		}
+	}
+}
+
+func (c *Client) prepareHelperCopies(ctx context.Context, file *model.FileItem) (*helperFileState, error) {
+	tag, err := c.helperTag(file)
+	if err != nil {
+		return nil, err
+	}
+	c.helperMu.Lock()
+	state, ok := c.helperFiles[file.ID]
+	if ok {
+		if state.prepared {
+			state.lastUsed = time.Now()
+			c.armHelperCleanup(file.ID, state)
+			c.helperMu.Unlock()
+			return state, state.prepareErr
+		}
+		ready := state.ready
+		c.helperMu.Unlock()
+		select {
+		case <-ready:
+			return state, state.prepareErr
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	state = &helperFileState{tag: tag, locations: make(map[*Client]*helperLocation), messageID: make(map[*Client]int), ready: make(chan struct{}), lastUsed: time.Now()}
+	c.helperFiles[file.ID] = state
+	c.helperMu.Unlock()
+	waiter := make(chan helperIncoming, len(c.helperBots))
+	c.helperMu.Lock()
+	c.helperWaiters[tag] = waiter
+	c.helperMu.Unlock()
+	var wg sync.WaitGroup
+	sendErrors := make(chan error, len(c.helperBots))
+	failedSends := 0
+	for _, bot := range c.helperBots {
+		wg.Add(1)
+		go func(bot *Client) {
+			defer wg.Done()
+			_, err := c.rawAPI.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{Peer: bot.helperPeer, Media: &tg.InputMediaDocument{ID: &tg.InputDocument{ID: file.ID, AccessHash: file.AccessHash, FileReference: file.FileReference}}, Message: tag, RandomID: time.Now().UnixNano()})
+			if err != nil {
+				sendErrors <- fmt.Errorf("@%s: %w", bot.botUsername, err)
+			}
+		}(bot)
+	}
+	wg.Wait()
+	close(sendErrors)
+	for sendErr := range sendErrors {
+		failedSends++
+		slog.Warn("No se pudo enviar el fichero a un ayudante", "file", file.FileName, "err", sendErr)
+	}
+	timer := time.NewTimer(20 * time.Second)
+	defer timer.Stop()
+	remaining := len(c.helperBots) - failedSends
+	for remaining > 0 {
+		select {
+		case incoming := <-waiter:
+			loc, msgID, ok := locationFromHelperMessage(incoming.message)
+			if ok {
+				c.helperMu.Lock()
+				state.locations[incoming.bot] = loc
+				state.messageID[incoming.bot] = msgID
+				c.helperMu.Unlock()
+			}
+			remaining--
+		case <-timer.C:
+			remaining = 0
+		case <-ctx.Done():
+			c.helperMu.Lock()
+			delete(c.helperWaiters, tag)
+			state.prepareErr = ctx.Err()
+			state.prepared = true
+			close(state.ready)
+			c.helperMu.Unlock()
+			return state, ctx.Err()
+		}
+	}
+	c.helperMu.Lock()
+	delete(c.helperWaiters, tag)
+	state.prepared = true
+	if len(state.locations) == 0 {
+		state.prepareErr = errors.New("ningún bot recibió la copia del fichero")
+		delete(c.helperFiles, file.ID)
+	}
+	close(state.ready)
+	c.armHelperCleanup(file.ID, state)
+	c.helperMu.Unlock()
+	return state, state.prepareErr
+}
+
+func locationFromHelperMessage(message *tg.Message) (*helperLocation, int, bool) {
+	if message == nil || message.Media == nil {
+		return nil, 0, false
+	}
+	media, ok := message.Media.(*tg.MessageMediaDocument)
+	if !ok {
+		return nil, 0, false
+	}
+	doc, ok := media.Document.(*tg.Document)
+	if !ok {
+		return nil, 0, false
+	}
+	return &helperLocation{id: doc.ID, accessHash: doc.AccessHash, fileReference: append([]byte(nil), doc.FileReference...)}, message.ID, true
+}
+
+func (c *Client) helperTag(file *model.FileItem) (string, error) {
+	c.helperMu.Lock()
+	if len(c.helperSession) == 0 {
+		c.helperSession = make([]byte, 32)
+		if _, err := rand.Read(c.helperSession); err != nil {
+			c.helperMu.Unlock()
+			return "", err
+		}
+	}
+	salt := append([]byte(nil), c.helperSession...)
+	c.helperMu.Unlock()
+	payload := fmt.Sprintf("%d:%d:%d", c.cfg.ChatID, file.MessageID, file.ID)
+	sum := sha256.Sum256(append(salt, []byte(payload)...))
+	return helperCaptionPrefix + hex.EncodeToString(sum[:12]), nil
+}
+
+func (c *Client) armHelperCleanup(fileID int64, state *helperFileState) {
+	if state.timer != nil {
+		state.timer.Stop()
+	}
+	state.timer = time.AfterFunc(c.cfg.BotHelperIdleTimeout, func() {
+		c.helperMu.Lock()
+		if c.helperFiles[fileID] != state {
+			c.helperMu.Unlock()
+			return
+		}
+		if state.active > 0 {
+			c.armHelperCleanup(fileID, state)
+			c.helperMu.Unlock()
+			return
+		}
+		delete(c.helperFiles, fileID)
+		ids := make([]int, 0, len(state.messageID))
+		for _, id := range state.messageID {
+			ids = append(ids, id)
+		}
+		c.helperMu.Unlock()
+		if len(ids) > 0 {
+			_, err := c.rawAPI.MessagesDeleteMessages(context.Background(), &tg.MessagesDeleteMessagesRequest{Revoke: true, ID: ids})
+			if err != nil {
+				slog.Warn("No se pudo limpiar copia privada del ayudante", "file_id", fileID, "err", err)
+			} else {
+				slog.Info("Copia privada de ayudantes eliminada por inactividad", "file_id", fileID)
+			}
+		}
+	})
+}
+
+var _ sync.Locker

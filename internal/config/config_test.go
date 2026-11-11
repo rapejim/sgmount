@@ -4,15 +4,13 @@ import (
 	"os"
 	"testing"
 	"time"
-
-	"github.com/rapejim/sgmount/internal/model"
 )
 
 func TestConfigValidation(t *testing.T) {
 	// Limpiar variables de entorno previas
 	envVars := []string{
 		"MOUNT_PATH", "CACHE_DIR", "CACHE_SIZE_MB", "TELEGRAM_API_ID",
-		"TELEGRAM_API_HASH", "TELEGRAM_AUTH_MODE", "TELEGRAM_BOT_TOKENS",
+		"TELEGRAM_API_HASH", "TELEGRAM_BOT_TOKENS", "BOT_HELPER_IDLE_TIMEOUT_MINUTES",
 		"TELEGRAM_STRING_SESSION", "TELEGRAM_CHAT_ID", "EXCLUDE_TOPIC_IDS",
 		"EXCLUDE_TOPIC_NAMES", "INCLUDE_EXTENSIONS", "POLL_INTERVAL_MINUTES",
 	}
@@ -30,7 +28,11 @@ func TestConfigValidation(t *testing.T) {
 	os.Setenv("TELEGRAM_API_ID", "12345")
 	os.Setenv("TELEGRAM_API_HASH", "abcdef0123456789")
 	os.Setenv("TELEGRAM_CHAT_ID", "-1001234567890")
-	os.Setenv("TELEGRAM_BOT_TOKENS", "12345:tokenxyz")
+	if _, err := LoadFromEnv(); err == nil {
+		t.Fatal("esperaba error si falta TELEGRAM_STRING_SESSION")
+	}
+	os.Setenv("TELEGRAM_STRING_SESSION", "c2Vzc2lvbg==")
+	os.Setenv("TELEGRAM_BOT_TOKENS", "12345:tokenxyz, 54321:othertoken")
 
 	cfg, err := LoadFromEnv()
 	if err != nil {
@@ -40,18 +42,11 @@ func TestConfigValidation(t *testing.T) {
 	if cfg.APIID != 12345 {
 		t.Errorf("APIID esperado 12345, obtenido %d", cfg.APIID)
 	}
-	if cfg.ActiveAuthMethod() != model.AuthModeBot {
-		t.Errorf("Modo esperado bot, obtenido %s", cfg.ActiveAuthMethod())
+	if len(cfg.BotTokens) != 2 {
+		t.Errorf("se esperaban dos tokens ayudantes, obtenidos %d", len(cfg.BotTokens))
 	}
-
-	// 3. Probar precedencia cuando se suministra String Session
-	os.Setenv("TELEGRAM_STRING_SESSION", "session_base64_string")
-	cfg, err = LoadFromEnv()
-	if err != nil {
-		t.Fatalf("error recargando config: %v", err)
-	}
-	if cfg.ActiveAuthMethod() != model.AuthModeSession {
-		t.Errorf("Modo esperado session con precedencia en auto, obtenido %s", cfg.ActiveAuthMethod())
+	if cfg.BotHelperIdleTimeout != 15*time.Minute {
+		t.Errorf("timeout de ayudantes esperado 15m, obtenido %s", cfg.BotHelperIdleTimeout)
 	}
 
 	// 4. Probar exclusiones de temas e inclusiones de extensiones

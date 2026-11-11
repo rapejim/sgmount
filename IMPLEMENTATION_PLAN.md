@@ -18,10 +18,10 @@
    - Cliente MTProto nativo en Go: `github.com/gotd/td`.
    - Imágenes Docker ultraligeras y seguras (~25-35 MB) multi-arquitectura (`amd64` y `arm64`).
 
-2. **Autenticación Dual (Bot Token y User Session):**
-   - Compatible con `TELEGRAM_BOT_TOKENS` (lista separada por comas) y `TELEGRAM_STRING_SESSION`.
-   - En caso de definirse ambos, **prevalece `TELEGRAM_STRING_SESSION`** (mayor capacidad de archivo hasta 4 GB y mejor ancho de banda), con log informativo al inicio.
-   - Variable `TELEGRAM_AUTH_MODE=auto|session|bot` para forzar modo si se desea.
+2. **Userbot con bots ayudantes:**
+   - `TELEGRAM_STRING_SESSION` es obligatoria para indexar temas, mensajes y metadatos.
+   - `TELEGRAM_BOT_TOKENS` es opcional; los bots pasan una prueba por chat privado y se usan solo para descargar chunks.
+   - Las copias privadas se eliminan tras `BOT_HELPER_IDLE_TIMEOUT_MINUTES` sin actividad (15 minutos por defecto).
    - Herramienta CLI auxiliar (`cmd/auth`) para generar cómodamente la sesión de usuario de forma guiada (teléfono + SMS + 2FA).
 
 3. **Estrategia de Detección de Archivos:**
@@ -50,8 +50,8 @@ CACHE_SIZE_MB=1024                    # Tamaño máximo de caché temporal de ch
 # --- Credenciales de Telegram (MTProto) ---
 TELEGRAM_API_ID=                      # Obtenido en my.telegram.org
 TELEGRAM_API_HASH=                    # Obtenido en my.telegram.org
-TELEGRAM_AUTH_MODE=auto               # auto | session | bot
 TELEGRAM_BOT_TOKENS=                  # Uno o varios tokens separados por comas
+BOT_HELPER_IDLE_TIMEOUT_MINUTES=15    # Inactividad hasta borrar copias privadas
 TELEGRAM_STRING_SESSION=              # String session (si se usa cuenta de usuario)
 TELEGRAM_CHAT_ID=                     # ID del supergrupo (ej: -1001234567890)
 
