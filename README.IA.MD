@@ -88,7 +88,7 @@ sgmount/
 3. **Límite de tamaño:**
    - User Session normal: **Máximo 2 GB**.
    - User Session Premium: **Hasta 4 GB** por archivo.
-4. **Bots ayudantes:** No necesitan estar añadidos al supergrupo ni tener privacidad de grupo desactivada. El Userbot comprueba el chat privado, envía una copia bajo demanda y usa la referencia recibida por cada bot para `upload.getFile`.
+4. **Bots ayudantes:** No necesitan estar añadidos al supergrupo ni tener privacidad de grupo desactivada. El Userbot comprueba el chat privado, borra el mensaje de prueba, archiva el diálogo si hace falta y envía copias bajo demanda. Las copias antiguas se limpian al iniciar y las actuales tras el timeout de inactividad. Cada bot usa su propia referencia para `upload.getFile`.
 
 ### 3.2. Chunks y Descargas (`upload.getFile`)
 - Telegram MTProto exige que los bloques solicitados mediante `upload.getFile` cumplan las siguientes restricciones:

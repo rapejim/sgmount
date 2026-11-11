@@ -18,6 +18,7 @@ import (
 )
 
 const helperCaptionPrefix = "sgm1_"
+const helperStartPrefix = "sgmh1_"
 
 type helperIncoming struct {
 	bot     *Client
@@ -213,24 +214,48 @@ func (c *Client) checkHelperDM(ctx context.Context, bot *Client) error {
 		return fmt.Errorf("Telegram no devolvió el peer de @%s", bot.botUsername)
 	}
 	bot.helperPeer = botPeer
+	if err := c.cleanStaleHelperMessages(ctx, botPeer); err != nil {
+		slog.Warn("No se pudieron limpiar mensajes antiguos de sgmount en el chat del ayudante", "bot", bot.botUsername, "err", err)
+	}
 	var nonceBytes [12]byte
 	if _, err := rand.Read(nonceBytes[:]); err != nil {
 		return err
 	}
 	nonce := hex.EncodeToString(nonceBytes[:])
-	text := "/start " + nonce
-	_, err = logTelegramRequest("messages.sendMessage.helper_handshake", []any{"bot", bot.botUsername}, func() (tg.UpdatesClass, error) {
+	text := "/start " + helperStartPrefix + nonce
+	sent, err := logTelegramRequest("messages.sendMessage.helper_handshake", []any{"bot", bot.botUsername}, func() (tg.UpdatesClass, error) {
 		return c.rawAPI.MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{Peer: botPeer, Message: text, RandomID: time.Now().UnixNano()})
 	})
 	if err != nil {
 		return fmt.Errorf("enviar prueba privada: %w", err)
 	}
+	startMessageID := sentMessageID(sent)
+	// Enviar un mensaje puede sacar el diálogo del archivo; volver a archivarlo
+	// enseguida reduce al mínimo el tiempo durante el que aparece en la lista.
+	if archiveErr := c.archiveHelperPeer(ctx, botPeer); archiveErr != nil {
+		slog.Warn("No se pudo archivar el chat privado del ayudante tras enviar /start", "bot", bot.botUsername, "err", archiveErr)
+	}
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if startMessageID > 0 {
+			if _, deleteErr := c.rawAPI.MessagesDeleteMessages(cleanupCtx, &tg.MessagesDeleteMessagesRequest{Revoke: true, ID: []int{startMessageID}}); deleteErr != nil {
+				slog.Warn("No se pudo borrar el mensaje de prueba /start del ayudante", "bot", bot.botUsername, "err", deleteErr)
+			}
+		}
+		if archiveErr := c.archiveHelperPeer(cleanupCtx, botPeer); archiveErr != nil {
+			slog.Warn("No se pudo archivar el chat privado del ayudante", "bot", bot.botUsername, "err", archiveErr)
+		}
+	}()
 	timer := time.NewTimer(12 * time.Second)
 	defer timer.Stop()
 	for {
 		select {
 		case message := <-bot.helperHandshake:
 			if strings.Contains(message.Message, nonce) {
+				if message.ID > 0 {
+					startMessageID = message.ID
+				}
 				return nil
 			}
 		case <-timer.C:
@@ -239,6 +264,80 @@ func (c *Client) checkHelperDM(ctx context.Context, bot *Client) error {
 			return ctx.Err()
 		}
 	}
+}
+
+func sentMessageID(updates tg.UpdatesClass) int {
+	switch value := updates.(type) {
+	case *tg.UpdateShortSentMessage:
+		return value.ID
+	case *tg.Updates:
+		for _, update := range value.Updates {
+			if msg, ok := update.(*tg.UpdateNewMessage); ok {
+				if sent, ok := msg.Message.(*tg.Message); ok && sent.Out {
+					return sent.ID
+				}
+			}
+		}
+	case *tg.UpdatesCombined:
+		for _, update := range value.Updates {
+			if msg, ok := update.(*tg.UpdateNewMessage); ok {
+				if sent, ok := msg.Message.(*tg.Message); ok && sent.Out {
+					return sent.ID
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func (c *Client) archiveHelperPeer(ctx context.Context, peer tg.InputPeerClass) error {
+	resp, err := c.rawAPI.MessagesGetPeerDialogs(ctx, []tg.InputDialogPeerClass{&tg.InputDialogPeer{Peer: peer}})
+	if err != nil {
+		return err
+	}
+	var userID int64
+	if input, ok := peer.(*tg.InputPeerUser); ok {
+		userID = input.UserID
+	}
+	for _, dialogClass := range resp.Dialogs {
+		dialog, ok := dialogClass.(*tg.Dialog)
+		if !ok {
+			continue
+		}
+		peerUser, ok := dialog.Peer.(*tg.PeerUser)
+		if !ok || peerUser.UserID != userID {
+			continue
+		}
+		if folderID, hasFolder := dialog.GetFolderID(); hasFolder && folderID == 1 {
+			return nil
+		}
+		_, err := c.rawAPI.FoldersEditPeerFolders(ctx, []tg.InputFolderPeer{{Peer: peer, FolderID: 1}})
+		return err
+	}
+	return errors.New("Telegram no devolvió el diálogo privado del bot")
+}
+
+func (c *Client) cleanStaleHelperMessages(ctx context.Context, peer tg.InputPeerClass) error {
+	result, err := c.rawAPI.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: peer, Limit: 100})
+	if err != nil {
+		return err
+	}
+	var ids []int
+	for _, item := range messagesFromResult(result) {
+		message, ok := item.(*tg.Message)
+		if !ok || !message.Out {
+			continue
+		}
+		caption := strings.TrimSpace(message.Message)
+		if strings.HasPrefix(caption, helperCaptionPrefix) || strings.HasPrefix(caption, "/start "+helperStartPrefix) {
+			ids = append(ids, message.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err = c.rawAPI.MessagesDeleteMessages(ctx, &tg.MessagesDeleteMessagesRequest{Revoke: true, ID: ids})
+	return err
 }
 
 func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem, partIndex, chunkSize int) ([]byte, error) {
@@ -367,6 +466,8 @@ func (c *Client) prepareHelperCopies(ctx context.Context, file *model.FileItem) 
 			_, err := c.rawAPI.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{Peer: bot.helperPeer, Media: &tg.InputMediaDocument{ID: &tg.InputDocument{ID: file.ID, AccessHash: file.AccessHash, FileReference: file.FileReference}}, Message: tag, RandomID: time.Now().UnixNano()})
 			if err != nil {
 				sendErrors <- fmt.Errorf("@%s: %w", bot.botUsername, err)
+			} else if archiveErr := c.archiveHelperPeer(ctx, bot.helperPeer); archiveErr != nil {
+				slog.Warn("No se pudo mantener archivado el chat privado del ayudante", "bot", bot.botUsername, "err", archiveErr)
 			}
 		}(bot)
 	}
@@ -473,6 +574,13 @@ func (c *Client) armHelperCleanup(fileID int64, state *helperFileState) {
 				slog.Warn("No se pudo limpiar copia privada del ayudante", "file_id", fileID, "err", err)
 			} else {
 				slog.Info("Copia privada de ayudantes eliminada por inactividad", "file_id", fileID)
+			}
+		}
+		archiveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for _, bot := range c.helperBots {
+			if err := c.archiveHelperPeer(archiveCtx, bot.helperPeer); err != nil {
+				slog.Warn("No se pudo mantener archivado el chat del ayudante tras la limpieza", "bot", bot.botUsername, "err", err)
 			}
 		}
 	})

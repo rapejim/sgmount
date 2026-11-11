@@ -21,7 +21,7 @@
 2. **Userbot con bots ayudantes:**
    - `TELEGRAM_STRING_SESSION` es obligatoria para indexar temas, mensajes y metadatos.
    - `TELEGRAM_BOT_TOKENS` es opcional; los bots pasan una prueba por chat privado y se usan solo para descargar chunks.
-   - Las copias privadas se eliminan tras `BOT_HELPER_IDLE_TIMEOUT_MINUTES` sin actividad (15 minutos por defecto).
+   - Los diálogos de ayudantes se mantienen en el archivo; las pruebas `/start` se borran tras verificarse y las copias privadas se eliminan tras `BOT_HELPER_IDLE_TIMEOUT_MINUTES` sin actividad (15 minutos por defecto).
    - Herramienta CLI auxiliar (`cmd/auth`) para generar cómodamente la sesión de usuario de forma guiada (teléfono + SMS + 2FA).
 
 3. **Estrategia de Detección de Archivos:**
