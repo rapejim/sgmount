@@ -382,7 +382,49 @@ func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem,
 }
 
 func (c *Client) fetchChunkWithUser(ctx context.Context, file *model.FileItem, partIndex, chunkSize int) ([]byte, error) {
+	data, err := c.fetchChunkAt(ctx, file, partIndex, chunkSize, &helperLocation{id: file.ID, accessHash: file.AccessHash, fileReference: file.FileReference})
+	if !isFileReferenceExpired(err) {
+		return data, err
+	}
+	if refreshErr := c.refreshFileReference(ctx, file); refreshErr != nil {
+		return nil, fmt.Errorf("FILE_REFERENCE_EXPIRED y no se pudo renovar la referencia: %w", refreshErr)
+	}
 	return c.fetchChunkAt(ctx, file, partIndex, chunkSize, &helperLocation{id: file.ID, accessHash: file.AccessHash, fileReference: file.FileReference})
+}
+
+func isFileReferenceExpired(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "FILE_REFERENCE_EXPIRED")
+}
+
+func (c *Client) refreshFileReference(ctx context.Context, file *model.FileItem) error {
+	if c.channel == nil {
+		return errors.New("canal de origen no configurado")
+	}
+	result, err := c.rawAPI.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{
+		Channel: c.channel,
+		ID:      []tg.InputMessageClass{&tg.InputMessageID{ID: file.MessageID}},
+	})
+	if err != nil {
+		return err
+	}
+	for _, item := range messagesFromResult(result) {
+		message, ok := item.(*tg.Message)
+		if !ok || message.ID != file.MessageID {
+			continue
+		}
+		media, ok := message.Media.(*tg.MessageMediaDocument)
+		if !ok {
+			continue
+		}
+		doc, ok := media.Document.(*tg.Document)
+		if !ok || doc.ID != file.ID {
+			continue
+		}
+		file.AccessHash = doc.AccessHash
+		file.FileReference = append(file.FileReference[:0], doc.FileReference...)
+		return nil
+	}
+	return fmt.Errorf("no se encontró el documento %d en el mensaje %d", file.ID, file.MessageID)
 }
 
 func (c *Client) fetchChunkAt(ctx context.Context, file *model.FileItem, partIndex, chunkSize int, loc *helperLocation) ([]byte, error) {
@@ -462,7 +504,17 @@ func (c *Client) prepareHelperCopies(ctx context.Context, file *model.FileItem) 
 		wg.Add(1)
 		go func(bot *Client) {
 			defer wg.Done()
-			sent, err := c.rawAPI.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{Peer: bot.helperPeer, Media: &tg.InputMediaDocument{ID: &tg.InputDocument{ID: file.ID, AccessHash: file.AccessHash, FileReference: file.FileReference}}, Message: tag, RandomID: time.Now().UnixNano()})
+			send := func() (tg.UpdatesClass, error) {
+				return c.rawAPI.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{Peer: bot.helperPeer, Media: &tg.InputMediaDocument{ID: &tg.InputDocument{ID: file.ID, AccessHash: file.AccessHash, FileReference: file.FileReference}}, Message: tag, RandomID: time.Now().UnixNano()})
+			}
+			sent, err := send()
+			if isFileReferenceExpired(err) {
+				if refreshErr := c.refreshFileReference(ctx, file); refreshErr != nil {
+					sendErrors <- fmt.Errorf("@%s: referencia caducada; no se pudo renovar: %w", bot.botUsername, refreshErr)
+					return
+				}
+				sent, err = send()
+			}
 			if err != nil {
 				sendErrors <- fmt.Errorf("@%s: %w", bot.botUsername, err)
 				return
