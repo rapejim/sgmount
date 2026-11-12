@@ -27,7 +27,7 @@ type RootNode struct {
 	prefetchChunks      int
 	fetcher             stream.ChunkFetcherFunc
 	prefetchParallelism func() int
-	disableSubfolders   bool
+	movieMode           bool
 }
 
 // NewRootNode crea la raíz del sistema de archivos.
@@ -37,7 +37,7 @@ func NewRootNode(
 	chunkSize int,
 	prefetchChunks int,
 	fetcher stream.ChunkFetcherFunc,
-	disableSubfolders bool,
+	movieMode bool,
 	parallelism ...func() int,
 ) *RootNode {
 	var getParallelism func() int
@@ -50,7 +50,7 @@ func NewRootNode(
 		chunkSize:           chunkSize,
 		prefetchChunks:      prefetchChunks,
 		fetcher:             fetcher,
-		disableSubfolders:   disableSubfolders,
+		movieMode:           movieMode,
 		prefetchParallelism: getParallelism,
 	}
 }
@@ -60,7 +60,7 @@ var _ = (gofuse.NodeLookuper)((*RootNode)(nil))
 
 // Readdir lista todos los temas como carpetas en el directorio raíz.
 func (r *RootNode) Readdir(ctx context.Context) (gofuse.DirStream, syscall.Errno) {
-	if r.disableSubfolders {
+	if r.movieMode {
 		files := rootFilesWithUniqueNames(r.metaStore.GetFilesAtRoot())
 		slog.Debug("Listado FUSE de la raíz plana", "entries", len(files))
 		entries := make([]fuse.DirEntry, 0, len(files))
@@ -90,8 +90,8 @@ func (r *RootNode) Readdir(ctx context.Context) (gofuse.DirStream, syscall.Errno
 
 // Lookup busca una carpeta correspondiente al nombre de un tema.
 func (r *RootNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*gofuse.Inode, syscall.Errno) {
-	slog.Debug("Búsqueda FUSE en la raíz", "name", name, "flat_mode", r.disableSubfolders)
-	if r.disableSubfolders {
+	slog.Debug("Búsqueda FUSE en la raíz", "name", name, "content_type", map[bool]string{true: "movies", false: "shows"}[r.movieMode])
+	if r.movieMode {
 		for _, file := range rootFilesWithUniqueNames(r.metaStore.GetFilesAtRoot()) {
 			if file.FileName == name {
 				slog.Debug("Archivo encontrado en raíz plana", "name", name, "file_id", file.ID)

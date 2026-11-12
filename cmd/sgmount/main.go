@@ -122,7 +122,7 @@ func main() {
 	go func() {
 		defer syncWG.Done()
 		slog.Info("Ejecutando sincronización inicial de archivos...")
-		if err := syncTelegramData(ctx, tgClient, metaStore, cfg.ContentType == "movies"); err != nil && ctx.Err() == nil {
+		if err := syncTelegramData(ctx, tgClient, metaStore, cfg.ContentType); err != nil && ctx.Err() == nil {
 			slog.Warn("Error durante sincronización inicial", "err", err)
 		}
 
@@ -133,7 +133,7 @@ func main() {
 			select {
 			case <-pollTimer.C:
 				slog.Info("Ejecutando polling periódico de actualización...", "interval", cfg.PollInterval)
-				if err := syncTelegramData(ctx, tgClient, metaStore, cfg.ContentType == "movies"); err != nil {
+				if err := syncTelegramData(ctx, tgClient, metaStore, cfg.ContentType); err != nil {
 					slog.Error("Error en sincronización periódica", "err", err)
 				}
 			case <-ctx.Done():
@@ -166,11 +166,12 @@ func main() {
 	slog.Info("sgmount finalizado correctamente.")
 }
 
-func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache.MetadataStore, disableSubfolders bool) error {
+func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache.MetadataStore, contentType string) error {
 	syncStarted := time.Now()
 	extensions := client.IncludedExtensions()
-	slog.Debug("Comenzando sincronización de metadatos", "flat_mode", disableSubfolders, "extensions", extensions)
-	if disableSubfolders {
+	movieMode := contentType == "movies"
+	slog.Debug("Comenzando sincronización de metadatos", "content_type", contentType, "extensions", extensions)
+	if movieMode {
 		topics, err := client.FetchTopics(ctx)
 		if err != nil {
 			return fmt.Errorf("fallo obteniendo temas: %w", err)
