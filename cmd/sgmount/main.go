@@ -66,6 +66,7 @@ func main() {
 		cfg.PrefetchChunks,
 		tgClient.FetchChunk,
 		movieMode,
+		tgClient.HelperParallelism,
 	)
 	server, err := fusefs.Mount(cfg.MountPath, rootNode)
 	if err != nil {
@@ -125,19 +126,23 @@ func main() {
 			slog.Warn("Error durante sincronización inicial", "err", err)
 		}
 
-		pollTimer := time.NewTimer(cfg.PollInterval)
-		defer pollTimer.Stop()
 		for {
+			nextPoll := time.Now().Add(cfg.PollInterval)
+			slog.Info("Próxima búsqueda de actualización programada", "at", nextPoll.Format(time.RFC3339))
+			pollTimer := time.NewTimer(time.Until(nextPoll))
 			select {
 			case <-pollTimer.C:
 				slog.Info("Ejecutando polling periódico de actualización...", "interval", cfg.PollInterval)
 				if err := syncTelegramData(ctx, tgClient, metaStore, cfg.ContentType == "movies"); err != nil {
 					slog.Error("Error en sincronización periódica", "err", err)
 				}
-				// El siguiente ciclo se programa al terminar la sincronización para
-				// evitar que un tick acumulado durante un FLOOD_WAIT la reinicie enseguida.
-				pollTimer.Reset(cfg.PollInterval)
 			case <-ctx.Done():
+				if !pollTimer.Stop() {
+					select {
+					case <-pollTimer.C:
+					default:
+					}
+				}
 				return
 			}
 		}
@@ -228,7 +233,7 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 				if err := store.SaveSearchCheckpoint(checkpoint); err != nil {
 					return err
 				}
-				slog.Info("Rango de búsqueda guardado", "extension", extension, "rango", fmt.Sprintf("%d/%d", rangeNumber, totalRanges), "from", from, "to", to, "files", len(files))
+				slog.Info("Rango de búsqueda guardado", "extension", extension, "rango", fmt.Sprintf("%d/%d", rangeNumber, totalRanges), "desde", time.Unix(int64(from), 0).UTC().Format("2006-01-02 15:04:05 UTC"), "hasta", time.Unix(int64(to), 0).UTC().Format("2006-01-02 15:04:05 UTC"), "duracion", formatRangeDuration(from, to), "files", len(files))
 				return nil
 			})
 			if err != nil {
@@ -308,7 +313,7 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 		}
 		searchErr := client.SearchFilesInPlannedRanges(ctx, extension, checkpoint.StartDate, cutoff, func(from, to int) bool {
 			return checkpoint.Completed[fmt.Sprintf("%s:%d:%d", extension, from, to)]
-		}, func(from, to int, files []*model.FileItem) error {
+		}, func(rangeNumber, totalRanges, from, to int, files []*model.FileItem) error {
 			key := fmt.Sprintf("%s:%d:%d", extension, from, to)
 			checkpoint.Files[extension] = appendUniqueFiles(checkpoint.Files[extension], files)
 			checkpoint.Completed[key] = true
@@ -325,7 +330,7 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 			if err := store.SaveSearchCheckpoint(checkpoint); err != nil {
 				return err
 			}
-			slog.Info("Rango de búsqueda guardado", "extension", extension, "from", from, "to", to, "files", len(files))
+			slog.Info("Rango de búsqueda guardado", "extension", extension, "rango", fmt.Sprintf("%d/%d", rangeNumber, totalRanges), "desde", time.Unix(int64(from), 0).UTC().Format("2006-01-02 15:04:05 UTC"), "hasta", time.Unix(int64(to), 0).UTC().Format("2006-01-02 15:04:05 UTC"), "duracion", formatRangeDuration(from, to), "files", len(files))
 			return nil
 		})
 		if searchErr != nil {
@@ -391,6 +396,42 @@ func classifyMovieFiles(files []*model.FileItem, topics map[int]*model.Topic) ([
 		}
 	}
 	return root, parts
+}
+
+func formatRangeDuration(from, to int) string {
+	start := time.Unix(int64(from), 0).UTC()
+	end := time.Unix(int64(to)+1, 0).UTC()
+	if !end.After(start) {
+		return "0s"
+	}
+	months := (end.Year()-start.Year())*12 + int(end.Month()-start.Month())
+	monthEnd := start.AddDate(0, months, 0)
+	if monthEnd.After(end) {
+		months--
+		monthEnd = start.AddDate(0, months, 0)
+	}
+	remaining := end.Sub(monthEnd)
+	days := int(remaining / (24 * time.Hour))
+	remaining -= time.Duration(days) * 24 * time.Hour
+	hours := int(remaining / time.Hour)
+	remaining -= time.Duration(hours) * time.Hour
+	minutes := int(remaining / time.Minute)
+	remaining -= time.Duration(minutes) * time.Minute
+	seconds := int(remaining / time.Second)
+
+	parts := make([]string, 0, 5)
+	for _, unit := range []struct {
+		value  int
+		suffix string
+	}{{months, "M"}, {days, "d"}, {hours, "h"}, {minutes, "m"}, {seconds, "s"}} {
+		if unit.value != 0 {
+			parts = append(parts, fmt.Sprintf("%d%s", unit.value, unit.suffix))
+		}
+	}
+	if len(parts) == 0 {
+		return "0s"
+	}
+	return strings.Join(parts, "")
 }
 
 func flattenCheckpointFiles(byExtension map[string][]*model.FileItem) []*model.FileItem {

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gotd/td/session"
@@ -41,21 +42,48 @@ func logTelegramRequest[T any](method string, attributes []any, request func() (
 
 // Client envuelve el cliente MTProto de gotd para operaciones con temas, mensajes y streaming.
 type Client struct {
-	cfg             *config.Config
-	client          *telegram.Client
-	rawAPI          *tg.Client
-	downloader      *downloader.Downloader
-	peer            tg.InputPeerClass
-	channel         *tg.InputChannel
-	oldestMu        sync.Mutex
-	oldestDate      int
-	oldestDateReady bool
+	cfg              *config.Config
+	client           *telegram.Client
+	rawAPI           *tg.Client
+	downloader       *downloader.Downloader
+	peer             tg.InputPeerClass
+	channel          *tg.InputChannel
+	oldestMu         sync.Mutex
+	oldestDate       int
+	oldestDateReady  bool
+	helperBots       []*Client
+	botHelpers       bool
+	helperIncoming   chan helperIncoming
+	helperWaiters    map[string]chan helperIncoming
+	helperMu         sync.Mutex
+	helperFiles      map[int64]*helperFileState
+	helperIndex      atomic.Uint64
+	helperSession    []byte
+	helperPeer       tg.InputPeerClass
+	helperHandshake  chan *tg.Message
+	isHelper         bool
+	chunkSemaphore   chan struct{}
+	botUsername      string
+	helperCancel     context.CancelFunc
+	onHelperIncoming func(helperIncoming)
+	chunkMu          sync.Mutex
+	chunkFlights     map[chunkRequestKey]*chunkFlight
+}
+
+type chunkRequestKey struct {
+	fileID               int64
+	partIndex, chunkSize int
+}
+type chunkFlight struct {
+	done chan struct{}
+	data []byte
+	err  error
 }
 
 // NewClient inicializa la conexión con Telegram según la configuración.
 func NewClient(cfg *config.Config) *Client {
 	return &Client{
-		cfg: cfg,
+		cfg: cfg, helperIncoming: make(chan helperIncoming, 256), helperWaiters: make(map[string]chan helperIncoming), helperFiles: make(map[int64]*helperFileState), chunkFlights: make(map[chunkRequestKey]*chunkFlight),
 	}
 }
 
@@ -171,19 +199,13 @@ func messageIDAndDate(message tg.MessageClass) (int, int, bool) {
 // Start arranca la conexión MTProto, autentica (bot o sesión) e inicializa el peer del canal.
 func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) error) error {
 	opts := telegram.Options{}
-
-	authMethod := c.cfg.ActiveAuthMethod()
-
-	if authMethod == model.AuthModeSession && c.cfg.StringSession != "" {
-		sessionBytes, err := base64.StdEncoding.DecodeString(c.cfg.StringSession)
-		if err == nil {
-			storage := &session.StorageMemory{}
-			_ = storage.StoreSession(ctx, sessionBytes)
-			opts.SessionStorage = storage
-		} else {
-			slog.Warn("No se pudo decodificar TELEGRAM_STRING_SESSION como Base64. Se intentará conexión estándar.", "err", err)
-		}
+	sessionBytes, err := base64.StdEncoding.DecodeString(c.cfg.StringSession)
+	if err != nil {
+		return fmt.Errorf("TELEGRAM_STRING_SESSION no es Base64 válido: %w", err)
 	}
+	storage := &session.StorageMemory{}
+	_ = storage.StoreSession(ctx, sessionBytes)
+	opts.SessionStorage = storage
 
 	client := telegram.NewClient(c.cfg.APIID, c.cfg.APIHash, opts)
 	c.client = client
@@ -193,7 +215,7 @@ func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) er
 		c.rawAPI = tg.NewClient(client)
 		c.downloader = downloader.NewDownloader()
 
-		// 1. Autenticación según modo activo
+		// 1. El Userbot es obligatorio para indexar chats e historial.
 		if err := c.authenticate(ctx); err != nil {
 			return fmt.Errorf("fallo de autenticación en Telegram: %w", err)
 		}
@@ -203,24 +225,20 @@ func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) er
 			return fmt.Errorf("fallo resolviendo chat ID %d: %w", c.cfg.ChatID, err)
 		}
 
-		slog.Info("Conexión con Telegram MTProto establecida exitosamente",
-			"auth_mode", authMethod,
-			"chat_id", c.cfg.ChatID,
-		)
+		slog.Info("Conexión con Telegram MTProto establecida exitosamente", "chat_id", c.cfg.ChatID)
+		c.startHelpers(ctx)
 
 		return onReady(ctx)
 	})
 }
 
 func (c *Client) authenticate(ctx context.Context) error {
-	status, err := logTelegramRequest("auth.status", []any{"auth_mode", c.cfg.ActiveAuthMethod()}, func() (*auth.Status, error) {
+	status, err := logTelegramRequest("auth.status", nil, func() (*auth.Status, error) {
 		return c.client.Auth().Status(ctx)
 	})
 	if err != nil {
 		return err
 	}
-
-	authMethod := c.cfg.ActiveAuthMethod()
 
 	if status.Authorized {
 		user, err := logTelegramRequest("users.getUsers.self", nil, func() (*tg.User, error) {
@@ -232,25 +250,10 @@ func (c *Client) authenticate(ctx context.Context) error {
 		}
 	}
 
-	if authMethod == model.AuthModeBot {
-		slog.Info("Autenticando con Bot Token...")
-		if _, err := logTelegramRequest("auth.importBotAuthorization", []any{"auth_mode", authMethod}, func() (*tg.AuthAuthorization, error) {
-			return c.client.Auth().Bot(ctx, c.cfg.BotToken)
-		}); err != nil {
-			return fmt.Errorf("error al iniciar sesión con bot token: %w", err)
-		}
-		slog.Info("Autenticado como Bot correctamente")
-		return nil
+	if !status.Authorized {
+		return errors.New("TELEGRAM_STRING_SESSION no es válida o la sesión ha expirado en Telegram. Ejecute 'make auth' para regenerarla")
 	}
-
-	if authMethod == model.AuthModeSession {
-		if !status.Authorized {
-			return errors.New("TELEGRAM_STRING_SESSION no es válida o la sesión ha expirado en Telegram. Ejecute 'make auth' para regenerarla")
-		}
-		return nil
-	}
-
-	return errors.New("no se pudo determinar un método de autenticación válido")
+	return nil
 }
 
 func (c *Client) resolvePeer(ctx context.Context) error {
@@ -406,8 +409,11 @@ func FloodWaitDuration(err error) (time.Duration, bool) {
 	if err == nil {
 		return 0, false
 	}
-	const marker = "FLOOD_WAIT"
 	message := err.Error()
+	marker := "FLOOD_WAIT"
+	if strings.Contains(message, "FLOOD_PREMIUM_WAIT") {
+		marker = "FLOOD_PREMIUM_WAIT"
+	}
 	index := strings.Index(message, marker)
 	if index < 0 {
 		return 0, false
@@ -442,8 +448,7 @@ func retryFloodWait[T any](ctx context.Context, topicID int, topicTitle string, 
 		if !isFloodWait {
 			return result, err
 		}
-		wait += 1 * time.Second
-		slog.Warn("Telegram FLOOD_WAIT recibido; se reintentará la misma petición", "topic_id", topicID, "title", topicTitle, "espera", wait)
+		slog.Warn("Telegram ha limitado temporalmente la petición; se reintentará", "topic_id", topicID, "title", topicTitle, "espera", wait, "err", err)
 		timer := time.NewTimer(wait)
 		select {
 		case <-timer.C:
@@ -580,7 +585,7 @@ func (c *Client) SearchFilesByExtension(ctx context.Context, extension string) (
 	if err != nil {
 		return nil, err
 	}
-	err = c.SearchFilesInPlannedRanges(ctx, extension, start, int(time.Now().Unix())+1, nil, func(_ int, _ int, batch []*model.FileItem) error {
+	err = c.SearchFilesInPlannedRanges(ctx, extension, start, int(time.Now().Unix())+1, nil, func(_, _, _, _ int, batch []*model.FileItem) error {
 		files = append(files, batch...)
 		return nil
 	})
@@ -604,7 +609,7 @@ func (c *Client) SearchFilesByExtension(ctx context.Context, extension string) (
 
 // SearchFilesInPlannedRanges visits the history oldest-first. The callback runs
 // only after a complete range, allowing callers to durably checkpoint progress.
-func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension string, start, cutoff int, isDone func(int, int) bool, onRange func(int, int, []*model.FileItem) error) error {
+func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension string, start, cutoff int, isDone func(int, int) bool, onRange func(int, int, int, int, []*model.FileItem) error) error {
 	if c.peer == nil {
 		return errors.New("peer no configurado")
 	}
@@ -612,6 +617,7 @@ func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension strin
 		cutoff = int(time.Now().Unix()) + 1
 	}
 	if start < 0 || start >= cutoff {
+		slog.Info("Búsqueda dividida en rangos", "extension", extension, "total_rangos", 0, "fecha_inicio", start, "fecha_fin", cutoff, "tiempo_a_escanear", "0s")
 		return nil
 	}
 	month := int((30 * 24 * time.Hour).Seconds())
@@ -631,12 +637,15 @@ func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension strin
 		}
 		boundaries = append(boundaries, cutoff)
 	}
-	var visit func(int, int) error
-	visit = func(from, to int) error {
+	type searchRange struct{ from, to int }
+	ranges := make([]searchRange, 0, len(boundaries)-1)
+	var planRange func(int, int) error
+	planRange = func(from, to int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if isDone != nil && isDone(from, to) {
+			ranges = append(ranges, searchRange{from: from, to: to})
 			return nil
 		}
 		count, known, err := c.countSearchResults(ctx, extension, from, to)
@@ -645,23 +654,76 @@ func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension strin
 		}
 		if known && count >= searchRangeSplitCount && to-from > 60*60 {
 			mid := from + (to-from)/2
-			if err := visit(from, mid); err != nil {
+			if err := planRange(from, mid); err != nil {
 				return err
 			}
-			return visit(mid+1, to)
+			return planRange(mid+1, to)
 		}
-		files, err := c.searchFilesInDateRange(ctx, extension, from, to)
+		ranges = append(ranges, searchRange{from: from, to: to})
+		return nil
+	}
+	for i := 0; i+1 < len(boundaries); i++ {
+		if err := planRange(boundaries[i], boundaries[i+1]-1); err != nil {
+			return err
+		}
+	}
+	startTime := time.Unix(int64(start), 0).UTC()
+	cutoffTime := time.Unix(int64(cutoff), 0).UTC()
+	scanDuration := formatScanDuration(startTime, cutoffTime)
+	slog.Info("Búsqueda dividida en rangos", "extension", extension, "total_rangos", len(ranges), "fecha_inicio", startTime, "fecha_fin", cutoffTime, "tiempo_a_escanear", scanDuration)
+	for i, dateRange := range ranges {
+		if isDone != nil && isDone(dateRange.from, dateRange.to) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		files, err := c.searchFilesInDateRange(ctx, extension, dateRange.from, dateRange.to)
 		if err != nil {
 			return err
 		}
-		return onRange(from, to, files)
-	}
-	for i := 0; i+1 < len(boundaries); i++ {
-		if err := visit(boundaries[i], boundaries[i+1]-1); err != nil {
+		if err := onRange(i+1, len(ranges), dateRange.from, dateRange.to, files); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// formatScanDuration expresses the interval using calendar months, followed by
+// the remaining days and clock units. A month is measured from the start date,
+// avoiding an arbitrary fixed number of days per month.
+func formatScanDuration(start, end time.Time) string {
+	if !end.After(start) {
+		return "0s"
+	}
+	months := (end.Year()-start.Year())*12 + int(end.Month()-start.Month())
+	monthEnd := start.AddDate(0, months, 0)
+	if monthEnd.After(end) {
+		months--
+		monthEnd = start.AddDate(0, months, 0)
+	}
+	remaining := end.Sub(monthEnd)
+	days := int(remaining / (24 * time.Hour))
+	remaining -= time.Duration(days) * 24 * time.Hour
+	hours := int(remaining / time.Hour)
+	remaining -= time.Duration(hours) * time.Hour
+	minutes := int(remaining / time.Minute)
+	remaining -= time.Duration(minutes) * time.Minute
+	seconds := int(remaining / time.Second)
+
+	parts := make([]string, 0, 5)
+	for _, unit := range []struct {
+		value  int
+		suffix string
+	}{{months, "M"}, {days, "d"}, {hours, "h"}, {minutes, "m"}, {seconds, "s"}} {
+		if unit.value != 0 {
+			parts = append(parts, fmt.Sprintf("%d%s", unit.value, unit.suffix))
+		}
+	}
+	if len(parts) == 0 {
+		return "0s"
+	}
+	return strings.Join(parts, "")
 }
 
 const (
@@ -796,48 +858,39 @@ func (c *Client) fileFromSearchMessage(message *tg.Message, extension string) *m
 
 // FetchChunk descarga un bloque específico de datos mediante MTProto upload.getFile.
 func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex int, chunkSize int) ([]byte, error) {
-	offset := int64(partIndex) * int64(chunkSize)
-
-	location := &tg.InputDocumentFileLocation{
-		ID:            file.ID,
-		AccessHash:    file.AccessHash,
-		FileReference: file.FileReference,
-	}
-
-	req := &tg.UploadGetFileRequest{
-		Location: location,
-		Offset:   offset,
-		Limit:    chunkSize,
-	}
-
-	var maxRetries = 3
-	for attempt := 0; attempt < maxRetries; attempt++ {
-		res, err := logTelegramRequest("upload.getFile", []any{"file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "offset", offset, "limit", chunkSize, "attempt", attempt + 1, "max_attempts", maxRetries}, func() (tg.UploadFileClass, error) {
-			return c.rawAPI.UploadGetFile(ctx, req)
-		})
-		if err != nil {
-			if wait, ok := FloodWaitDuration(err); ok {
-				slog.Warn("Telegram FLOOD_WAIT recibido, pausando peticiones", "file_name", file.FileName, "espera", wait)
-				select {
-				case <-time.After(wait):
-					continue
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				}
-			}
-			return nil, fmt.Errorf("error en upload.getFile (part %d): %w", partIndex, err)
-		}
-
-		switch fileRes := res.(type) {
-		case *tg.UploadFile:
-			slog.Debug("Chunk recibido desde Telegram", "file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "bytes", len(fileRes.Bytes))
-			return fileRes.Bytes, nil
-		case *tg.UploadFileCDNRedirect:
-			return nil, errors.New("redirección a CDN no implementada en streaming directo")
-		default:
-			return nil, fmt.Errorf("tipo de respuesta inesperado para getFile: %T", res)
+	key := chunkRequestKey{fileID: file.ID, partIndex: partIndex, chunkSize: chunkSize}
+	c.chunkMu.Lock()
+	if flight := c.chunkFlights[key]; flight != nil {
+		c.chunkMu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.data, flight.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
+	flight := &chunkFlight{done: make(chan struct{})}
+	c.chunkFlights[key] = flight
+	c.chunkMu.Unlock()
+	var data []byte
+	var err error
+	if c.botHelpers {
+		data, err = c.fetchChunkWithHelper(ctx, file, partIndex, chunkSize)
+	} else {
+		data, err = c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
+	}
+	c.chunkMu.Lock()
+	flight.data, flight.err = data, err
+	delete(c.chunkFlights, key)
+	close(flight.done)
+	c.chunkMu.Unlock()
+	return data, err
+}
 
-	return nil, fmt.Errorf("se superaron los reintentos para descargar el chunk %d", partIndex)
+// HelperParallelism lets FUSE pipeline chunks only when multiple helpers are ready.
+func (c *Client) HelperParallelism() int {
+	if !c.botHelpers {
+		return 1
+	}
+	return len(c.helperBots)
 }

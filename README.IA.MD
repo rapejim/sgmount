@@ -60,16 +60,16 @@ sgmount/
 │   └── auth/main.go           # CLI interactivo: flujo de login MTProto (phone + SMS/app + 2FA)
 │                              # para exportar TELEGRAM_STRING_SESSION en Base64.
 ├── internal/
-│   ├── model/model.go         # Entidades del dominio: Topic, FileItem, AuthMode, FileLocationInput.
+│   ├── model/model.go         # Entidades del dominio: Topic, FileItem y ubicaciones de archivos.
 │   ├── config/config.go       # Parsing y validación estricta de variables de entorno.
-│   │   └── config_test.go     # Tests unitarios de exclusión de temas, extensiones y modos de auth.
+│   │   └── config_test.go     # Tests unitarios de exclusión de temas y extensiones.
 │   ├── cache/cache.go         # Capa de almacenamiento: MemoryChunkCache (LRU de bloques) y
 │   │   │                      # MetadataStore (árbol temas/archivos con persistencia JSON).
 │   │   └── cache_test.go      # Tests de desalojo LRU y serialización/deserialización atómica.
 │   ├── stream/reader.go       # Implementación de io.ReaderAt: mapeo de offsets arbitrarios a chunks
 │   │   │                      # de 1MB, deduplicación de descargas concurrentes y prefetcher.
 │   │   └── reader_test.go     # Tests de solapamiento de límites de chunks, EOF y simulación.
-│   ├── telegram/client.go     # Adaptador MTProto sobre gotd/td: autenticación bot/usuario,
+│   ├── telegram/client.go     # Adaptador MTProto sobre gotd/td: sesión de usuario y bots ayudantes,
 │   │                          # resolución de peer, escaneo de temas y descarga upload.getFile.
 │   └── fuse/fs.go             # Adaptador FUSE con go-fuse/v2: RootNode (carpetas de temas),
 │                              # TopicNode (ficheros .mkv), FileNode y FileHandle (ReadAt).
@@ -83,13 +83,12 @@ sgmount/
 ## 3. Principios Críticos de Telegram MTProto y Manejo de API
 
 ### 3.1. Autenticación y Precedencia
-1. **Doble soporte:** La aplicación acepta tanto `TELEGRAM_STRING_SESSION` como `TELEGRAM_BOT_TOKEN`.
-2. **Precedencia:** Si ambas variables existen en el entorno, **prevalece siempre `TELEGRAM_STRING_SESSION`**, a menos que el usuario defina `TELEGRAM_AUTH_MODE=bot`.
+1. **Sesión requerida:** `TELEGRAM_STRING_SESSION` es obligatoria para indexar el supergrupo y obtener metadatos.
+2. **Bots ayudantes opcionales:** `TELEGRAM_BOT_TOKENS` es una lista separada por comas. Los bots solo reciben copias privadas bajo demanda para descargar chunks.
 3. **Límite de tamaño:**
-   - Bot Token: **Máximo 2 GB** por archivo.
    - User Session normal: **Máximo 2 GB**.
    - User Session Premium: **Hasta 4 GB** por archivo.
-4. **Privacidad de Bots:** Si se usa Bot Token, el bot **debe** tener desactivado el modo de privacidad en `@BotFather` o ser administrador del grupo; de lo contrario `MessagesGetReplies` / `MessagesGetHistory` devolverá listas vacías de mensajes de otros usuarios.
+4. **Bots ayudantes:** No necesitan estar añadidos al supergrupo ni tener privacidad de grupo desactivada. El Userbot comprueba el chat privado, borra el mensaje de prueba, archiva el diálogo si hace falta y envía copias bajo demanda. Las copias antiguas se limpian al iniciar y las actuales tras el timeout de inactividad. Cada bot usa su propia referencia para `upload.getFile`.
 
 ### 3.2. Chunks y Descargas (`upload.getFile`)
 - Telegram MTProto exige que los bloques solicitados mediante `upload.getFile` cumplan las siguientes restricciones:

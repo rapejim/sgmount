@@ -12,10 +12,7 @@ Cada tema del chat se proyecta como una carpeta en el sistema de archivos, y den
 - ⚡ **Streaming por Chunks MTProto:** Soporte para lecturas aleatorias (*seeking* / `io.ReaderAt`) optimizado para reproductores multimedia.
 - 🚀 **Buffer LRU & Caché de Metadatos:** Almacenamiento local de cabeceras de vídeo y metadatos para acelerar los análisis de `ffprobe` del escáner de Plex y evitar peticiones repetitivas a Telegram.
 - 🛡️ **Prevención de `FLOOD_WAIT`:** Polling periódico espaciado y limitador de velocidad (*throttling*) entre consultas.
-- 👥 **Autenticación Dual (Bot Token / User Session):**
-  - Soporte de **Bot Token** (hasta 2 GB por archivo, despliegue inmediato sin intervención).
-  - Soporte de **User Session** (hasta 4 GB con cuentas Telegram Premium y velocidades prioritarias).
-  - Precedencia automática para User Session cuando ambas credenciales están configuradas.
+- 👥 **Userbot con bots ayudantes:** El Userbot es obligatorio para indexar temas, mensajes y metadatos. Los bots opcionales reciben una copia privada de los ficheros bajo demanda y descargan chunks en paralelo; si no hay ayudantes disponibles, el Userbot descarga como hasta ahora. Los chats privados de ayudantes se mantienen archivados y sgmount borra las pruebas de inicio y las copias que quedan inactivas.
 - 🚫 **Filtros de Exclusión flexibles:** Excluye temas por ID o por Nombre mediante expresiones separadas por comas.
 - 🐳 **Contenerizado para ARM64 y AMD64:** Diseñado para funcionar en Raspberry Pi, servidores ARM, NAS (Synology, QNAP, Unraid) y servidores Linux x86_64.
 - 🔄 **Compartición FUSE entre Contenedores:** Preparado con propagación de volumen `rshared` / `rslave` para Plex.
@@ -27,9 +24,9 @@ Cada tema del chat se proyecta como una carpeta en el sistema de archivos, y den
 1. **Credenciales de Telegram API:**
    - Accede a [my.telegram.org](https://my.telegram.org) con tu número de teléfono.
    - Ve a **API Development Tools** y crea una aplicación para obtener tu `api_id` y `api_hash`.
-2. **Método de Autenticación:**
-   - **Opción A (Bot):** Crea un bot con `@BotFather` para obtener el `BOT_TOKEN`. Recuerda hacer al bot Administrador de tu supergrupo o desactivar el *Group Privacy* (`/setprivacy` -> `Disable`).
-   - **Opción B (Usuario):** Genera tu `TELEGRAM_STRING_SESSION` ejecutando `make auth` (o mediante el contenedor con `docker run`).
+2. **Sesión de usuario y bots ayudantes:**
+   - Genera `TELEGRAM_STRING_SESSION` ejecutando `make auth` (o mediante el contenedor con `docker run`). Es obligatoria para el índice y los metadatos.
+   - Opcionalmente, crea bots con `@BotFather` y configura sus tokens separados por comas en `TELEGRAM_BOT_TOKENS`. No hace falta añadirlos al supergrupo; el Userbot comprobará que puede abrir un chat privado con cada uno. Si un bot no está disponible, se omite y se continúa con los demás.
 3. **ID del Supergrupo:**
    - El ID numérico del foro/supergrupo donde están los temas (normalmente con formato `-100XXXXXXXXXX`).
 
@@ -55,9 +52,9 @@ nano .env
 | `DEBUG_LOGS` | `false` | Con `true`, muestra trazas detalladas de llamadas MTProto, lecturas FUSE y transferencia de chunks. |
 | `TELEGRAM_API_ID` | *(Requerido)* | ID de aplicación obtenido en my.telegram.org. |
 | `TELEGRAM_API_HASH` | *(Requerido)* | Hash de aplicación obtenido en my.telegram.org. |
-| `TELEGRAM_AUTH_MODE` | `auto` | Modo de conexión: `auto`, `session` o `bot`. |
-| `TELEGRAM_BOT_TOKEN` | *Opcional* | Token de bot generado con @BotFather (límite 2 GB). |
-| `TELEGRAM_STRING_SESSION` | *Opcional* | Cadena de sesión de usuario (soporta hasta 4 GB). |
+| `TELEGRAM_STRING_SESSION` | *(Requerida)* | Sesión de usuario para indexar temas, historial y metadatos. |
+| `TELEGRAM_BOT_TOKENS` | *Opcional* | Tokens de bots ayudantes separados por comas. El Userbot les envía copias privadas para repartir descargas de chunks. |
+| `BOT_HELPER_IDLE_TIMEOUT_MINUTES` | `15` | Minutos sin solicitudes de chunks antes de eliminar las copias de los chats privados con ayudantes. |
 | `TELEGRAM_CHAT_ID` | *(Requerido)* | ID del supergrupo / foro de Telegram (ej: `-1001234567890`). |
 | `EXCLUDE_TOPIC_IDS` | *Vacío* | IDs numéricos de temas a excluir separados por comas (ej: `1,2`). |
 | `EXCLUDE_TOPIC_NAMES` | *Vacío* | Nombres de temas a excluir (ej: `General,Normas,Spam`). |
@@ -138,7 +135,7 @@ services:
 
 ## Generación de `TELEGRAM_STRING_SESSION` (Sesión de Usuario)
 
-Si deseas utilizar tu cuenta de usuario (para reproducir archivos de hasta 4 GB y obtener velocidades de descarga prioritarias):
+La sesión de usuario es obligatoria para indexar el supergrupo. Si la cuenta tiene Telegram Premium también permite acceder a archivos de hasta 4 GB:
 
 1. Configura tus variables `TELEGRAM_API_ID` y `TELEGRAM_API_HASH` en el `.env`.
 2. Ejecuta el generador interactivo:
