@@ -131,6 +131,18 @@ services:
    docker compose logs -f sgmount
    ```
 
+## Despliegue independiente en Unraid
+
+La plantilla de Community Applications está en [`unraid/sgmount.xml`](unraid/sgmount.xml). Para instalarla, añade la URL sin procesar de ese archivo como repositorio de plantillas en Community Applications y busca `sgmount`:
+
+```text
+https://raw.githubusercontent.com/rapejim/sgmount/main/unraid/sgmount.xml
+```
+
+La plantilla usa `ghcr.io/rapejim/sgmount:latest`, habilita FUSE (`/dev/fuse`, `SYS_ADMIN` y `apparmor:unconfined`) y enlaza el Host Path elegido a `/mnt/telegram` con propagación `rshared`. El Host Path inicial es `/mnt/user/telegram`; puedes cambiarlo al instalar. La caché persistente se guarda inicialmente en `/mnt/user/appdata/sgmount/cache`.
+
+Rellena `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_STRING_SESSION` y `TELEGRAM_CHAT_ID` antes de iniciar el contenedor. Los bots ayudantes son opcionales. El montaje FUSE aparecerá en la ruta de host indicada y puede compartirse con otros contenedores que monten esa misma ruta con propagación de entrada adecuada.
+
 ---
 
 ## Generación de `TELEGRAM_STRING_SESSION` (Sesión de Usuario)
