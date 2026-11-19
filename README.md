@@ -48,6 +48,8 @@ nano .env
 | `MOUNT_PATH` | `/mnt/telegram` | Ruta interna donde se monta el sistema de archivos FUSE. |
 | `CACHE_DIR` | `/cache` | Ruta para guardar `metadata.json`, el progreso temporal de sincronización (`search_progress.json`) y caché temporal. |
 | `CACHE_SIZE_MB` | `1024` | Tamaño máximo en MB de la caché de chunks en memoria. |
+| `PUID` | `0` | UID que FUSE muestra como propietario de archivos y carpetas (en Unraid suele ser `99`). |
+| `PGID` | `0` | GID que FUSE muestra como grupo de archivos y carpetas (en Unraid suele ser `100`). |
 | `DISABLE_SUBFOLDERS_FOR_TOPICS` | `false` | Con `true`, omite la consulta de temas y coloca todos los archivos en la raíz del montaje. |
 | `DEBUG_LOGS` | `false` | Con `true`, muestra trazas detalladas de llamadas MTProto, lecturas FUSE y transferencia de chunks. |
 | `TELEGRAM_API_ID` | *(Requerido)* | ID de aplicación obtenido en my.telegram.org. |
@@ -130,6 +132,20 @@ services:
    ```bash
    docker compose logs -f sgmount
    ```
+
+## Despliegue independiente en Unraid
+
+La plantilla de Community Applications está en [`unraid/sgmount.xml`](unraid/sgmount.xml). Para instalarla, añade la URL sin procesar de ese archivo como repositorio de plantillas en Community Applications y busca `sgmount`:
+
+```text
+https://raw.githubusercontent.com/rapejim/sgmount/main/unraid/sgmount.xml
+```
+
+La plantilla usa `rapejim/sgmount:latest` desde Docker Hub, habilita FUSE (`/dev/fuse`, `SYS_ADMIN` y `apparmor:unconfined`) y enlaza el Host Path elegido a `/mnt/telegram` con propagación `rshared`. El Host Path inicial es `/mnt/user/telegram`; puedes cambiarlo al instalar. La caché persistente se guarda inicialmente en `/mnt/user/appdata/sgmount/cache`.
+
+Los campos `PUID` y `PGID` determinan el propietario y grupo que FUSE reporta para los archivos y carpetas montados. La plantilla propone `99` (`nobody`) y `100` (`users`), valores habituales en Unraid; cámbialos si tus aplicaciones usan otros IDs. El proceso permanece como root dentro del contenedor para poder crear el montaje FUSE.
+
+Rellena `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_STRING_SESSION` y `TELEGRAM_CHAT_ID` antes de iniciar el contenedor. Los bots ayudantes son opcionales. El montaje FUSE aparecerá en la ruta de host indicada y puede compartirse con otros contenedores que monten esa misma ruta con propagación de entrada adecuada.
 
 ---
 

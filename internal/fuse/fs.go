@@ -303,6 +303,8 @@ func (fh *FileHandle) Read(ctx context.Context, dest []byte, off int64) (fuse.Re
 func Mount(
 	mountPoint string,
 	rootNode *RootNode,
+	fileUID uint32,
+	fileGID uint32,
 ) (*fuse.Server, error) {
 	_ = os.MkdirAll(mountPoint, 0755)
 
@@ -314,6 +316,8 @@ func Mount(
 			Name:       "sgmount",
 			Debug:      false,
 		},
+		UID:          fileUID,
+		GID:          fileGID,
 		EntryTimeout: &sec,
 		AttrTimeout:  &sec,
 	}

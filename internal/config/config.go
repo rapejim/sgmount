@@ -17,6 +17,8 @@ type Config struct {
 	MountPath                  string
 	CacheDir                   string
 	CacheSizeMB                int
+	FileUID                    uint32
+	FileGID                    uint32
 	DisableSubfoldersForTopics bool
 	DebugLogs                  bool
 
@@ -45,6 +47,8 @@ func LoadFromEnv() (*Config, error) {
 		MountPath:                  getEnvOrDefault("MOUNT_PATH", "/mnt/telegram"),
 		CacheDir:                   getEnvOrDefault("CACHE_DIR", "/cache"),
 		CacheSizeMB:                getEnvAsInt("CACHE_SIZE_MB", 1024),
+		FileUID:                    getEnvAsUint32("PUID", 0),
+		FileGID:                    getEnvAsUint32("PGID", 0),
 		DisableSubfoldersForTopics: getEnvAsBool("DISABLE_SUBFOLDERS_FOR_TOPICS", false),
 		DebugLogs:                  getEnvAsBool("DEBUG_LOGS", false),
 		StringSession:              strings.TrimSpace(os.Getenv("TELEGRAM_STRING_SESSION")),
@@ -193,6 +197,15 @@ func getEnvAsBool(key string, fallback bool) bool {
 	if val := strings.TrimSpace(os.Getenv(key)); val != "" {
 		if parsed, err := strconv.ParseBool(val); err == nil {
 			return parsed
+		}
+	}
+	return fallback
+}
+
+func getEnvAsUint32(key string, fallback uint32) uint32 {
+	if val := strings.TrimSpace(os.Getenv(key)); val != "" {
+		if i, err := strconv.ParseUint(val, 10, 32); err == nil {
+			return uint32(i)
 		}
 	}
 	return fallback
