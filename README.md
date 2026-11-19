@@ -48,9 +48,9 @@ nano .env
 | `MOUNT_PATH` | `/mnt/telegram` | Ruta interna donde se monta el sistema de archivos FUSE. |
 | `CACHE_DIR` | `/cache` | Ruta para guardar `metadata.json`, el progreso temporal de sincronización (`search_progress.json`) y caché temporal. |
 | `CACHE_SIZE_MB` | `1024` | Tamaño máximo en MB de la caché de chunks en memoria. |
+| `CONTENT_TYPE` | `shows` | `shows` organiza los archivos en carpetas por tema. `movies` deja las películas sueltas en la raíz y agrupa las partes identificadas por `ptX` o `partX` antes de la extensión en una carpeta con el nombre de su tema. |
 | `PUID` | `0` | UID que FUSE muestra como propietario de archivos y carpetas (en Unraid suele ser `99`). |
 | `PGID` | `0` | GID que FUSE muestra como grupo de archivos y carpetas (en Unraid suele ser `100`). |
-| `DISABLE_SUBFOLDERS_FOR_TOPICS` | `false` | Con `true`, omite la consulta de temas y coloca todos los archivos en la raíz del montaje. |
 | `DEBUG_LOGS` | `false` | Con `true`, muestra trazas detalladas de llamadas MTProto, lecturas FUSE y transferencia de chunks. |
 | `TELEGRAM_API_ID` | *(Requerido)* | ID de aplicación obtenido en my.telegram.org. |
 | `TELEGRAM_API_HASH` | *(Requerido)* | Hash de aplicación obtenido en my.telegram.org. |

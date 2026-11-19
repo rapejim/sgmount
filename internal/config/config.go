@@ -14,13 +14,13 @@ import (
 // Config almacena toda la configuración de la aplicación obtenida desde variables de entorno.
 type Config struct {
 	// Rutas de FUSE y Caché
-	MountPath                  string
-	CacheDir                   string
-	CacheSizeMB                int
-	FileUID                    uint32
-	FileGID                    uint32
-	DisableSubfoldersForTopics bool
-	DebugLogs                  bool
+	MountPath   string
+	CacheDir    string
+	CacheSizeMB int
+	ContentType string
+	DebugLogs   bool
+	FileUID     uint32
+	FileGID     uint32
 
 	// Credenciales de Telegram MTProto
 	APIID                int
@@ -44,19 +44,19 @@ type Config struct {
 // LoadFromEnv lee y valida las variables de entorno, asignando valores por defecto seguros.
 func LoadFromEnv() (*Config, error) {
 	cfg := &Config{
-		MountPath:                  getEnvOrDefault("MOUNT_PATH", "/mnt/telegram"),
-		CacheDir:                   getEnvOrDefault("CACHE_DIR", "/cache"),
-		CacheSizeMB:                getEnvAsInt("CACHE_SIZE_MB", 1024),
-		FileUID:                    getEnvAsUint32("PUID", 0),
-		FileGID:                    getEnvAsUint32("PGID", 0),
-		DisableSubfoldersForTopics: getEnvAsBool("DISABLE_SUBFOLDERS_FOR_TOPICS", false),
-		DebugLogs:                  getEnvAsBool("DEBUG_LOGS", false),
-		StringSession:              strings.TrimSpace(os.Getenv("TELEGRAM_STRING_SESSION")),
-		APIHash:                    strings.TrimSpace(os.Getenv("TELEGRAM_API_HASH")),
-		ExcludeTopicIDs:            make(map[int]bool),
-		ExcludeTopicNames:          make(map[string]bool),
-		IncludeExtensions:          make(map[string]bool),
-		PrefetchChunks:             getEnvAsInt("PREFETCH_CHUNKS", 8),
+		MountPath:         getEnvOrDefault("MOUNT_PATH", "/mnt/telegram"),
+		CacheDir:          getEnvOrDefault("CACHE_DIR", "/cache"),
+		CacheSizeMB:       getEnvAsInt("CACHE_SIZE_MB", 1024),
+		ContentType:       strings.ToLower(getEnvOrDefault("CONTENT_TYPE", "shows")),
+		DebugLogs:         getEnvAsBool("DEBUG_LOGS", false),
+		StringSession:     strings.TrimSpace(os.Getenv("TELEGRAM_STRING_SESSION")),
+		APIHash:           strings.TrimSpace(os.Getenv("TELEGRAM_API_HASH")),
+		ExcludeTopicIDs:   make(map[int]bool),
+		ExcludeTopicNames: make(map[string]bool),
+		IncludeExtensions: make(map[string]bool),
+		PrefetchChunks:    getEnvAsInt("PREFETCH_CHUNKS", 8),
+		FileUID:           getEnvAsUint32("PUID", 0),
+		FileGID:           getEnvAsUint32("PGID", 0),
 	}
 	idleMinutes := getEnvAsInt("BOT_HELPER_IDLE_TIMEOUT_MINUTES", 15)
 	if idleMinutes < 1 {
