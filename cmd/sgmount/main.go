@@ -65,7 +65,7 @@ func main() {
 		cfg.DisableSubfoldersForTopics,
 		tgClient.HelperParallelism,
 	)
-	server, err := fusefs.Mount(cfg.MountPath, rootNode)
+	server, err := fusefs.Mount(cfg.MountPath, rootNode, cfg.FileUID, cfg.FileGID)
 	if err != nil {
 		slog.Error("Fallo al montar FUSE", "mount_path", cfg.MountPath, "err", err)
 		os.Exit(1)
