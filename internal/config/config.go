@@ -19,6 +19,8 @@ type Config struct {
 	CacheSizeMB int
 	ContentType string
 	DebugLogs   bool
+	FileUID     uint32
+	FileGID     uint32
 
 	// Credenciales de Telegram MTProto
 	APIID                int
@@ -53,6 +55,8 @@ func LoadFromEnv() (*Config, error) {
 		ExcludeTopicNames: make(map[string]bool),
 		IncludeExtensions: make(map[string]bool),
 		PrefetchChunks:    getEnvAsInt("PREFETCH_CHUNKS", 8),
+		FileUID:           getEnvAsUint32("PUID", 0),
+		FileGID:           getEnvAsUint32("PGID", 0),
 	}
 	idleMinutes := getEnvAsInt("BOT_HELPER_IDLE_TIMEOUT_MINUTES", 15)
 	if idleMinutes < 1 {
@@ -193,6 +197,15 @@ func getEnvAsBool(key string, fallback bool) bool {
 	if val := strings.TrimSpace(os.Getenv(key)); val != "" {
 		if parsed, err := strconv.ParseBool(val); err == nil {
 			return parsed
+		}
+	}
+	return fallback
+}
+
+func getEnvAsUint32(key string, fallback uint32) uint32 {
+	if val := strings.TrimSpace(os.Getenv(key)); val != "" {
+		if i, err := strconv.ParseUint(val, 10, 32); err == nil {
+			return uint32(i)
 		}
 	}
 	return fallback
