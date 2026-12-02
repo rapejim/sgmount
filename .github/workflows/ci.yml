@@ -35,11 +35,9 @@ jobs:
 
   publish:
     needs: ci
-    # Solo los push realizados en el repositorio de confianza pueden publicar.
-    # Los eventos pull_request y los push en forks nunca reciben permisos de publicación.
-    if: >-
-      github.event_name == 'push' &&
-      github.repository == 'seriesgram/sgmount'
+    # Cada repositorio publica únicamente en sus propios registries.
+    # Los eventos pull_request nunca publican imágenes.
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
 
     permissions:
