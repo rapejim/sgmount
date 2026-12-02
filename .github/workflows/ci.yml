@@ -129,15 +129,15 @@ jobs:
           DATE="$(date +'%Y-%m-%d %H:%M:%S')"
 
           MESSAGE="$(cat <<EOF
-          🎯 *${REPOSITORY}*
+        🎯 *${REPOSITORY}*
 
-          ${STATUS_ICON} *${STATUS_TEXT}*
+        ${STATUS_ICON} *${STATUS_TEXT}*
 
-          🌿 *Rama:* `${BRANCH}`
-          🔧 *Workflow:* `${WORKFLOW}`
-          📅 *Fecha:* `${DATE}`
+        🌿 *Rama:* `${BRANCH}`
+        🔧 *Workflow:* `${WORKFLOW}`
+        📅 *Fecha:* `${DATE}`
 
-          🔗 [Ver detalles](https://github.com/${REPOSITORY}/actions/runs/${RUN_ID})
+        🔗 [Ver detalles](https://github.com/${REPOSITORY}/actions/runs/${RUN_ID})
         EOF
           )"
 
