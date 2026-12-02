@@ -50,10 +50,18 @@ jobs:
   build:
     needs: ci
     runs-on: ubuntu-latest
-    # CI es obligatorio en main y en ejecuciones manuales, salvo que se marque skip_ci.
+    # workflow_run se ejecuta en el contexto del repositorio base y puede recibir
+    # eventos originados en forks. Solo se permite publicar tras un push a main
+    # del propio repositorio; un PR (incluidos los de forks) nunca publica.
     if: >-
       always() && (
-        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+        (
+          github.event_name == 'workflow_run' &&
+          github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          github.event.workflow_run.head_branch == github.event.repository.default_branch
+        ) ||
         (github.event_name == 'workflow_dispatch' && (inputs.skip_ci || needs.ci.result == 'success')) ||
         github.event_name == 'push'
       )
