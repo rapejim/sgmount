@@ -138,7 +138,7 @@ jobs:
           📅 *Fecha:* `${DATE}`
 
           🔗 [Ver detalles](https://github.com/${REPOSITORY}/actions/runs/${RUN_ID})
-          EOF
+        EOF
           )"
 
           # La URL con el token se pasa a curl por stdin para evitar exponerlo
