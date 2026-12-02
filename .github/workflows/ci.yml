@@ -90,26 +90,65 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
-      - name: Get current date
-        id: get-date
-        run: echo "date=$(date +'%Y-%m-%d %H:%M:%S')" >> $GITHUB_OUTPUT
+  notify:
+    needs: [ci, publish]
+    # Notificar solo pushes; always() permite avisar también si CI/publicación fallan.
+    if: ${{ always() && github.event_name == 'push' }}
+    runs-on: ubuntu-latest
 
-      # La acción Telegram se mantiene sin cambios; su endurecimiento corresponde a SGM-002.
+    # Este job no necesita permisos de escritura ni ejecuta acciones de terceros.
+    permissions:
+      contents: read
+
+    steps:
       - name: Send Telegram notification
-        if: always()
-        uses: appleboy/telegram-action@master
-        with:
-          to: ${{ secrets.TELEGRAM_TO }}
-          token: ${{ secrets.TELEGRAM_TOKEN }}
-          format: markdown
-          disable_web_page_preview: true
-          message: |
-            🎯 *${{ github.repository }}*
+        env:
+          TELEGRAM_TO: ${{ secrets.TELEGRAM_TO }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          WORKFLOW: ${{ github.workflow }}
+          RUN_ID: ${{ github.run_id }}
+          CI_RESULT: ${{ needs.ci.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
 
-            ${{ job.status == 'success' && '✅' || '❌' }} *${{ job.status == 'success' && 'Construcción y publicación completada' || 'Construcción fallida' }}*
+          if [[ "${CI_RESULT}" != "success" ]]; then
+            STATUS_ICON="❌"
+            STATUS_TEXT="CI fallida"
+          elif [[ "${PUBLISH_RESULT}" != "success" ]]; then
+            STATUS_ICON="❌"
+            STATUS_TEXT="Publicación fallida"
+          else
+            STATUS_ICON="✅"
+            STATUS_TEXT="Construcción y publicación completada"
+          fi
 
-            🌿 *Rama:* `${{ github.ref_name }}`
-            🔧 *Workflow:* `${{ github.workflow }}`
-            📅 *Fecha:* `${{ steps.get-date.outputs.date }}`
+          DATE="$(date +'%Y-%m-%d %H:%M:%S')"
 
-            🔗 [Ver detalles](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})
+          MESSAGE="$(cat <<EOF
+          🎯 *${REPOSITORY}*
+
+          ${STATUS_ICON} *${STATUS_TEXT}*
+
+          🌿 *Rama:* `${BRANCH}`
+          🔧 *Workflow:* `${WORKFLOW}`
+          📅 *Fecha:* `${DATE}`
+
+          🔗 [Ver detalles](https://github.com/${REPOSITORY}/actions/runs/${RUN_ID})
+          EOF
+          )"
+
+          # La URL con el token se pasa a curl por stdin para evitar exponerlo
+          # como argumento del proceso. El cuerpo se codifica como formulario.
+          printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "${TELEGRAM_TOKEN}" |
+            curl --config - \
+              --silent \
+              --show-error \
+              --fail-with-body \
+              --data-urlencode "chat_id=${TELEGRAM_TO}" \
+              --data-urlencode "text=${MESSAGE}" \
+              --data-urlencode "parse_mode=Markdown" \
+              --data-urlencode "disable_web_page_preview=true"
