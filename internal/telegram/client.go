@@ -41,6 +41,8 @@ func logTelegramRequest[T any](method string, attributes []any, request func() (
 }
 
 // Client envuelve el cliente MTProto de gotd para operaciones con temas, mensajes y streaming.
+const telegramReadyTimeout = 30 * time.Second
+
 type Client struct {
 	cfg              *config.Config
 	client           *telegram.Client
@@ -68,6 +70,10 @@ type Client struct {
 	onHelperIncoming func(helperIncoming)
 	chunkMu          sync.Mutex
 	chunkFlights     map[chunkRequestKey]*chunkFlight
+	ready            chan struct{}
+	readyOnce        sync.Once
+	readyMu          sync.RWMutex
+	readyErr         error
 }
 
 type chunkRequestKey struct {
@@ -83,7 +89,7 @@ type chunkFlight struct {
 // NewClient inicializa la conexión con Telegram según la configuración.
 func NewClient(cfg *config.Config) *Client {
 	return &Client{
-		cfg: cfg, helperIncoming: make(chan helperIncoming, 256), helperWaiters: make(map[string]chan helperIncoming), helperFiles: make(map[int64]*helperFileState), chunkFlights: make(map[chunkRequestKey]*chunkFlight),
+		cfg: cfg, helperIncoming: make(chan helperIncoming, 256), helperWaiters: make(map[string]chan helperIncoming), helperFiles: make(map[int64]*helperFileState), chunkFlights: make(map[chunkRequestKey]*chunkFlight), ready: make(chan struct{}),
 	}
 }
 
@@ -197,7 +203,12 @@ func messageIDAndDate(message tg.MessageClass) (int, int, bool) {
 }
 
 // Start arranca la conexión MTProto, autentica (bot o sesión) e inicializa el peer del canal.
-func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) error) error {
+func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) error) (startErr error) {
+	defer func() {
+		if startErr != nil {
+			c.markReady(startErr)
+		}
+	}()
 	opts := telegram.Options{}
 	sessionBytes, err := base64.StdEncoding.DecodeString(c.cfg.StringSession)
 	if err != nil {
@@ -210,7 +221,7 @@ func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) er
 	client := telegram.NewClient(c.cfg.APIID, c.cfg.APIHash, opts)
 	c.client = client
 
-	return client.Run(ctx, func(ctx context.Context) error {
+	startErr = client.Run(ctx, func(ctx context.Context) error {
 		slog.Debug("Cliente MTProto conectado; iniciando autenticación y resolución del chat")
 		c.rawAPI = tg.NewClient(client)
 		c.downloader = downloader.NewDownloader()
@@ -227,9 +238,44 @@ func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) er
 
 		slog.Info("Conexión con Telegram MTProto establecida exitosamente", "chat_id", c.cfg.ChatID)
 		c.startHelpers(ctx)
+		c.markReady(nil)
 
 		return onReady(ctx)
 	})
+	return startErr
+}
+
+// markReady publishes the initialized client state to concurrent FUSE readers.
+func (c *Client) markReady(err error) {
+	c.readyOnce.Do(func() {
+		c.readyMu.Lock()
+		c.readyErr = err
+		c.readyMu.Unlock()
+		close(c.ready)
+	})
+}
+
+// waitUntilReady prevents FUSE reads from accessing MTProto fields during startup.
+func (c *Client) waitUntilReady(ctx context.Context) error {
+	if c.ready == nil {
+		return errors.New("cliente Telegram no inicializado")
+	}
+	timer := time.NewTimer(telegramReadyTimeout)
+	defer timer.Stop()
+	select {
+	case <-c.ready:
+		c.readyMu.RLock()
+		err := c.readyErr
+		c.readyMu.RUnlock()
+		if err != nil {
+			return fmt.Errorf("cliente Telegram no disponible: %w", err)
+		}
+		return nil
+	case <-timer.C:
+		return fmt.Errorf("tiempo de espera agotado (%s) esperando la conexión con Telegram", telegramReadyTimeout)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (c *Client) authenticate(ctx context.Context) error {
@@ -858,6 +904,9 @@ func (c *Client) fileFromSearchMessage(message *tg.Message, extension string) *m
 
 // FetchChunk descarga un bloque específico de datos mediante MTProto upload.getFile.
 func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex int, chunkSize int) ([]byte, error) {
+	if err := c.waitUntilReady(ctx); err != nil {
+		return nil, err
+	}
 	key := chunkRequestKey{fileID: file.ID, partIndex: partIndex, chunkSize: chunkSize}
 	c.chunkMu.Lock()
 	if flight := c.chunkFlights[key]; flight != nil {
@@ -889,6 +938,14 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 
 // HelperParallelism lets FUSE pipeline chunks only when multiple helpers are ready.
 func (c *Client) HelperParallelism() int {
+	if c.ready == nil {
+		return 1
+	}
+	select {
+	case <-c.ready:
+	default:
+		return 1
+	}
 	if !c.botHelpers {
 		return 1
 	}
