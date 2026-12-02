@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"syscall"
 	"time"
@@ -292,8 +293,18 @@ type FileHandle struct {
 var _ = (gofuse.FileReader)((*FileHandle)(nil))
 
 // Read satisface gofuse.FileReader delegando en FileReader.ReadAt.
-func (fh *FileHandle) Read(ctx context.Context, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
+//
+// Un pánico dentro de un handler FUSE no se recupera por sí solo y tumbaría el
+// proceso entero, dejando además el montaje huérfano. Se recupera en este borde,
+// se registra con su stack (para no ocultar el defecto) y se responde EIO.
+func (fh *FileHandle) Read(ctx context.Context, dest []byte, off int64) (result fuse.ReadResult, errno syscall.Errno) {
 	started := time.Now()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.Error("Pánico recuperado en lectura FUSE", "offset", off, "requested_bytes", len(dest), "panic", recovered, "stack", string(debug.Stack()))
+			result, errno = nil, syscall.EIO
+		}
+	}()
 	slog.Debug("Petición de lectura FUSE", "offset", off, "requested_bytes", len(dest))
 	n, err := fh.reader.ReadAt(dest, off)
 	if err != nil && n == 0 {

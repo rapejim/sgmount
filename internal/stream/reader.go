@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -174,7 +175,20 @@ func (r *FileReader) getOrFetchChunk(ctx context.Context, partIndex int) ([]byte
 	return data, nil
 }
 
+// logPrefetchPanic registra con su stack un pánico recuperado en la precarga.
+func (r *FileReader) logPrefetchPanic(recovered any) {
+	slog.Error("Pánico recuperado durante la precarga de chunks", "file_name", r.file.FileName, "file_id", r.file.ID, "panic", recovered, "stack", string(debug.Stack()))
+}
+
+// prefetchNextChunks corre en goroutines fuera de cualquier handler FUSE, así que
+// un pánico aquí tumbaría el proceso: se recupera y se registra. La precarga es
+// solo una optimización, de modo que abandonarla no afecta a la lectura.
 func (r *FileReader) prefetchNextChunks(startPart int) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			r.logPrefetchPanic(recovered)
+		}
+	}()
 	slog.Debug("Iniciando precarga de chunks", "file_name", r.file.FileName, "file_id", r.file.ID, "start_part", startPart, "prefetch_chunks", r.prefetchChunks)
 	totalParts := int((r.file.FileSize + int64(r.chunkSize) - 1) / int64(r.chunkSize))
 	var targets []int
@@ -217,6 +231,14 @@ func (r *FileReader) prefetchNextChunks(startPart int) {
 		workersWG.Add(1)
 		go func() {
 			defer workersWG.Done()
+			// Si un worker entra en pánico se cancela el resto para que el
+			// productor no se quede bloqueado enviando objetivos.
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					r.logPrefetchPanic(recovered)
+					cancel()
+				}
+			}()
 			for targetPart := range targetChan {
 				if _, err := r.getOrFetchChunk(ctx, targetPart); err != nil {
 					slog.Debug("Error durante prefetching de chunk", "file", r.file.FileName, "part", targetPart, "err", err)
