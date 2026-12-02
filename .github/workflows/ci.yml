@@ -128,18 +128,15 @@ jobs:
 
           DATE="$(date +'%Y-%m-%d %H:%M:%S')"
 
-          MESSAGE="$(cat <<EOF
-          🎯 *${REPOSITORY}*
-  
-          ${STATUS_ICON} *${STATUS_TEXT}*
-  
-          🌿 *Rama:* `${BRANCH}`
-          🔧 *Workflow:* `${WORKFLOW}`
-          📅 *Fecha:* `${DATE}`
-  
-          🔗 [Ver detalles](https://github.com/${REPOSITORY}/actions/runs/${RUN_ID})
-          EOF
-            )"
+          MESSAGE=$(printf '🎯 *%s*\n\n%s *%s*\n\n🌿 *Rama:* `%s`\n🔧 *Workflow:* `%s`\n📅 *Fecha:* `%s`\n\n🔗 [Ver detalles](https://github.com/%s/actions/runs/%s)' \
+            "${REPOSITORY}" \
+            "${STATUS_ICON}" \
+            "${STATUS_TEXT}" \
+            "${BRANCH}" \
+            "${WORKFLOW}" \
+            "${DATE}" \
+            "${REPOSITORY}" \
+            "${RUN_ID}")
 
           # La URL con el token se pasa a curl por stdin para evitar exponerlo
           # como argumento del proceso. El cuerpo se codifica como formulario.
