@@ -32,12 +32,17 @@ jobs:
 
       - name: Test
         run: make test
-
   publish:
     needs: ci
     # Cada repositorio publica únicamente en sus propios registries.
     # Los eventos pull_request nunca publican imágenes.
-    if: github.event_name == 'push'
+    if: >-
+      github.event_name == 'push' &&
+      (
+        github.ref == 'refs/heads/main' ||
+        github.ref == 'refs/heads/develop' ||
+        startsWith(github.ref, 'refs/heads/feature/')
+      )
     runs-on: ubuntu-latest
 
     permissions:
