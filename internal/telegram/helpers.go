@@ -199,7 +199,7 @@ func helperMessages(updates tg.UpdatesClass) []*tg.Message {
 }
 
 func (c *Client) checkHelperDM(ctx context.Context, bot *Client) error {
-	resolved, err := c.rawAPI.ContactsResolveUsername(ctx, bot.botUsername)
+	resolved, err := c.rawAPI.ContactsResolveUsername(ctx, &tg.ContactsResolveUsernameRequest{Username: bot.botUsername})
 	if err != nil {
 		return fmt.Errorf("resolver @%s desde el Userbot: %w", bot.botUsername, err)
 	}

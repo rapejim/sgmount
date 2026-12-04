@@ -343,8 +343,8 @@ func (c *Client) FetchTopics(ctx context.Context) ([]*model.Topic, error) {
 		slog.Debug("Solicitando página de temas de Telegram", "pagina", page+1, "offset_topic", offsetTopic, "offset_id", offsetID, "offset_date", offsetDate, "limit", pageSize)
 
 		topicsRes, err := logTelegramRequest("channels.getForumTopics", []any{"page", page + 1, "offset_topic", offsetTopic, "offset_id", offsetID, "offset_date", offsetDate, "limit", pageSize}, func() (*tg.MessagesForumTopics, error) {
-			return c.rawAPI.ChannelsGetForumTopics(ctx, &tg.ChannelsGetForumTopicsRequest{
-				Channel: c.channel, OffsetDate: offsetDate, OffsetID: offsetID,
+			return c.rawAPI.MessagesGetForumTopics(ctx, &tg.MessagesGetForumTopicsRequest{
+				Peer: &tg.InputPeerChannel{ChannelID: c.channel.ChannelID, AccessHash: c.channel.AccessHash}, OffsetDate: offsetDate, OffsetID: offsetID,
 				OffsetTopic: offsetTopic, Limit: pageSize,
 			})
 		})
