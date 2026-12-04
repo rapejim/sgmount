@@ -120,9 +120,20 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [[ "${CI_RESULT}" != "success" ]]; then
+          # Resultados posibles de un job: success, failure, cancelled, skipped.
+          # "skipped" en publish es normal (rama sin publicación) y no es un fallo.
+          if [[ "${CI_RESULT}" == "cancelled" ]]; then
+            STATUS_ICON="⚠️"
+            STATUS_TEXT="CI cancelada"
+          elif [[ "${CI_RESULT}" != "success" ]]; then
             STATUS_ICON="❌"
             STATUS_TEXT="CI fallida"
+          elif [[ "${PUBLISH_RESULT}" == "skipped" ]]; then
+            STATUS_ICON="✅"
+            STATUS_TEXT="CI completada (publicación omitida)"
+          elif [[ "${PUBLISH_RESULT}" == "cancelled" ]]; then
+            STATUS_ICON="⚠️"
+            STATUS_TEXT="Publicación cancelada"
           elif [[ "${PUBLISH_RESULT}" != "success" ]]; then
             STATUS_ICON="❌"
             STATUS_TEXT="Publicación fallida"
