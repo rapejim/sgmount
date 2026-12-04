@@ -104,7 +104,10 @@ sgmount/
 > - Reintentar la descarga del bloque.
 
 ### 3.4. Mitigación de `FLOOD_WAIT`
-- Si la API responde con un error con el prefijo `FLOOD_WAIT_X`, la aplicación debe extraer `X` (segundos), registrar un log de advertencia y pausar la goroutine correspondiente mediante `time.Sleep` o un canal de temporización antes de reintentar.
+- Si la API responde con un error con el prefijo `FLOOD_WAIT_X`, la aplicación extrae `X` (segundos), registra un log de advertencia y espera antes de reintentar, **siempre con un tope** (paquete `internal/floodwait`, SGM-015):
+  - **Lecturas FUSE** (`upload.getFile`): el cliente recuerda el `FLOOD_WAIT` activo en una `floodwait.Gate`. Mientras dura, no se lanzan peticiones: se espera si cabe en `READ_FLOOD_WAIT_MAX_SECONDS` (contado desde el inicio de la lectura) o se falla en el acto con `floodwait.ErrExceeded`, que FUSE traduce a `EIO`. Nunca `ENOENT`: `Readdir`, `Lookup` y `Getattr` no dependen de Telegram.
+  - **Precarga y bots ayudantes:** nunca esperan (`floodwait.WithoutWait`). Si una precarga lideraba la descarga compartida de un chunk, la lectura en primer plano que la esperaba la reintenta con su propio tope.
+  - **Sincronización** (`retryFloodWait`): espera acumulada máxima `SYNC_FLOOD_WAIT_MAX_SECONDS` y 10 intentos por petición; si se superan, el ciclo falla y el siguiente se reanuda desde el checkpoint.
 - Durante el escaneo de temas, se incluye un retardo intencional (`time.Sleep(100ms - 200ms)`) entre cada tema para mantener un tráfico respetuoso con la cuota de Telegram.
 
 ---
