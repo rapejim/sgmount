@@ -16,6 +16,7 @@ import (
 	"github.com/hanwen/go-fuse/v2/fuse"
 
 	"github.com/rapejim/sgmount/internal/cache"
+	"github.com/rapejim/sgmount/internal/floodwait"
 	"github.com/rapejim/sgmount/internal/model"
 	"github.com/rapejim/sgmount/internal/stream"
 )
@@ -313,14 +314,31 @@ func (fh *FileHandle) Read(ctx context.Context, dest []byte, off int64) (result 
 	slog.Debug("Petición de lectura FUSE", "offset", off, "requested_bytes", len(dest))
 	n, err := fh.reader.ReadAtContext(ctx, dest, off)
 	if err != nil && n == 0 {
-		slog.Debug("Lectura FUSE fallida", "offset", off, "requested_bytes", len(dest), "duration", time.Since(started), "err", err)
-		if errors.Is(err, context.Canceled) {
-			return nil, syscall.EINTR
+		if errors.Is(err, floodwait.ErrExceeded) {
+			// Es lo que Plex verá como error de lectura: se registra siempre.
+			slog.Warn("Lectura FUSE fallida por FLOOD_WAIT de Telegram; se responde EIO", "offset", off, "requested_bytes", len(dest), "duration", time.Since(started), "err", err)
+		} else {
+			slog.Debug("Lectura FUSE fallida", "offset", off, "requested_bytes", len(dest), "duration", time.Since(started), "err", err)
 		}
-		return nil, syscall.EIO
+		return nil, readErrno(err)
 	}
 	slog.Debug("Lectura FUSE completada", "offset", off, "requested_bytes", len(dest), "read_bytes", n, "duration", time.Since(started), "err", err)
 	return fuse.ReadResultData(dest[:n]), 0
+}
+
+// readErrno traduce un error de lectura al errno que verá la aplicación.
+//
+// Una lectura fallida nunca devuelve ENOENT: el fichero sigue existiendo (su
+// listado sale de la caché de metadatos) y un ENOENT haría que Plex lo
+// retirase de la biblioteca. Tampoco EAGAIN, que muchas aplicaciones no tratan
+// como "reintentar" en ficheros normales. Un FLOOD_WAIT que supera el tope es
+// un EIO: Plex marca el análisis o la reproducción como fallidos, y reanalizar
+// el elemento más tarde lo corrige.
+func readErrno(err error) syscall.Errno {
+	if errors.Is(err, context.Canceled) {
+		return syscall.EINTR
+	}
+	return syscall.EIO
 }
 
 // Mount inicia el sistema de archivos FUSE en mountPoint.
