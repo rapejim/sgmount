@@ -17,8 +17,15 @@ import (
 // ChunkFetcherFunc es la función encargada de descargar un chunk específico desde Telegram vía MTProto.
 type ChunkFetcherFunc func(ctx context.Context, file *model.FileItem, partIndex int, chunkSize int) ([]byte, error)
 
+// errFetchAborted lo ven los seguidores de una descarga compartida cuando el
+// líder terminó sin resultado (p. ej. porque el fetcher entró en pánico).
+var errFetchAborted = errors.New("descarga de chunk abortada")
+
+// inFlightChunk es una descarga compartida. data y err se escriben antes de
+// cerrar done, por lo que los seguidores pueden leerlos tras observar el cierre.
 type inFlightChunk struct {
 	done chan struct{}
+	data []byte
 	err  error
 }
 
@@ -61,9 +68,11 @@ func NewFileReader(
 	}
 }
 
-// isContextError indica si err procede de la cancelación o el vencimiento de un contexto.
-func isContextError(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+// isCancellation indica si err procede de la cancelación de un contexto. Un
+// vencimiento (DeadlineExceeded) no cuenta: puede ser un timeout real de la
+// descarga y reintentarlo multiplicaría la espera de los seguidores.
+func isCancellation(err error) bool {
+	return errors.Is(err, context.Canceled)
 }
 
 // ReadAt lee len(p) bytes desde el offset indicado sin modificar el cursor.
@@ -143,6 +152,9 @@ func (r *FileReader) ReadAtContext(ctx context.Context, p []byte, offset int64) 
 // concurrentes del mismo chunk comparten una descarga: si quien la lidera cancela
 // su contexto pero el del seguidor sigue vivo, el seguidor reintenta en lugar de
 // heredar un error de cancelación que no es suyo.
+//
+// Nunca devuelve (nil, nil): un seguidor recibe los datos del propio flight (no
+// depende de que la caché no los haya expulsado), el error del líder, o reintenta.
 func (r *FileReader) getOrFetchChunk(ctx context.Context, partIndex int) ([]byte, error) {
 	for {
 		// 1. Revisar caché
@@ -172,7 +184,16 @@ func (r *FileReader) getOrFetchChunk(ctx context.Context, partIndex int) ([]byte
 			slog.Debug("Chunk compartido disponible en caché", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "bytes", len(data))
 			return data, nil
 		}
-		if flight.err != nil && isContextError(flight.err) && ctx.Err() == nil {
+		if flight.err == nil {
+			if flight.data != nil {
+				slog.Debug("Chunk compartido recibido del líder", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "bytes", len(flight.data))
+				return flight.data, nil
+			}
+			// El líder terminó sin error pero sin datos utilizables: se reintenta
+			// como líder en lugar de devolver un resultado vacío sin error.
+			continue
+		}
+		if isCancellation(flight.err) && ctx.Err() == nil {
 			slog.Debug("El líder de la descarga compartida se canceló; se reintenta", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex)
 			continue
 		}
@@ -181,8 +202,17 @@ func (r *FileReader) getOrFetchChunk(ctx context.Context, partIndex int) ([]byte
 }
 
 // fetchAndStore descarga el chunk como líder de flight y lo guarda en caché.
+//
+// Si el fetcher entra en pánico, el pánico se propaga a quien llama (que lo
+// recupera en el borde FUSE o en la precarga), pero el defer publica antes
+// errFetchAborted: así los seguidores reciben un error en lugar de un resultado
+// vacío sin error, y el flight siempre se libera.
 func (r *FileReader) fetchAndStore(ctx context.Context, partIndex int, flight *inFlightChunk) ([]byte, error) {
+	fetched := false // true en cuanto el fetcher vuelve (con datos o con error)
 	defer func() {
+		if !fetched && flight.err == nil {
+			flight.err = errFetchAborted
+		}
 		r.inflightMu.Lock()
 		delete(r.inflight, partIndex)
 		close(flight.done)
@@ -193,11 +223,13 @@ func (r *FileReader) fetchAndStore(ctx context.Context, partIndex int, flight *i
 	started := time.Now()
 	slog.Debug("Solicitando chunk a Telegram", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "chunk_size", r.chunkSize)
 	data, err := r.fetcher(ctx, r.file, partIndex, r.chunkSize)
+	fetched = true
 	if err != nil {
 		flight.err = err
 		slog.Debug("Fallo al descargar chunk", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "duration", time.Since(started), "err", err)
 		return nil, err
 	}
+	flight.data = data
 
 	// 4. Guardar en caché LRU
 	r.cache.Put(r.file.ID, partIndex, data)
