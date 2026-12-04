@@ -946,19 +946,24 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 		flight := &chunkFlight{done: make(chan struct{})}
 		c.chunkFlights[key] = flight
 		c.chunkMu.Unlock()
-		return c.leadChunkFlight(ctx, key, flight, file, partIndex, chunkSize)
+		return c.leadChunkFlight(key, flight, func() ([]byte, error) {
+			if c.botHelpers {
+				return c.fetchChunkWithHelper(ctx, file, partIndex, chunkSize)
+			}
+			return c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
+		})
 	}
 }
 
-// leadChunkFlight descarga el chunk como líder de flight y publica el resultado.
+// leadChunkFlight ejecuta fetch como líder de flight y publica su resultado.
 //
-// El flight se libera siempre, también si la descarga entra en pánico: el pánico
-// se propaga a quien llama (que lo recupera en el borde FUSE o en la precarga),
+// El flight se libera siempre, también si fetch entra en pánico: el pánico se
+// propaga a quien llama (que lo recupera en el borde FUSE o en la precarga),
 // pero antes los seguidores reciben errChunkFetchAborted y la clave deja de
 // quedar ocupada para siempre.
-func (c *Client) leadChunkFlight(ctx context.Context, key chunkRequestKey, flight *chunkFlight, file *model.FileItem, partIndex int, chunkSize int) ([]byte, error) {
+func (c *Client) leadChunkFlight(key chunkRequestKey, flight *chunkFlight, fetch func() ([]byte, error)) ([]byte, error) {
 	var data []byte
-	err := errChunkFetchAborted // lo que verían los seguidores si la descarga no vuelve
+	err := errChunkFetchAborted // lo que verían los seguidores si fetch no llega a volver
 	defer func() {
 		c.chunkMu.Lock()
 		flight.data, flight.err = data, err
@@ -966,11 +971,7 @@ func (c *Client) leadChunkFlight(ctx context.Context, key chunkRequestKey, fligh
 		close(flight.done)
 		c.chunkMu.Unlock()
 	}()
-	if c.botHelpers {
-		data, err = c.fetchChunkWithHelper(ctx, file, partIndex, chunkSize)
-	} else {
-		data, err = c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
-	}
+	data, err = fetch()
 	return data, err
 }
 
