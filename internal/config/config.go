@@ -39,7 +39,19 @@ type Config struct {
 	PollInterval   time.Duration
 	ChunkSize      int // en bytes (normalmente 1024 * 1024 = 1MB)
 	PrefetchChunks int
+
+	// Topes de espera por FLOOD_WAIT (SGM-015). Ver LoadFromEnv.
+	ReadFloodWaitMax time.Duration
+	SyncFloodWaitMax time.Duration
 }
+
+// Valores por defecto de los topes de FLOOD_WAIT. La lectura es interactiva
+// (Plex espera la respuesta), así que su tope es corto; la sincronización corre
+// en segundo plano y se reanuda desde su checkpoint, así que admite más.
+const (
+	DefaultReadFloodWaitMax = 60 * time.Second
+	DefaultSyncFloodWaitMax = 15 * time.Minute
+)
 
 // LoadFromEnv lee y valida las variables de entorno, asignando valores por defecto seguros.
 func LoadFromEnv() (*Config, error) {
@@ -63,6 +75,9 @@ func LoadFromEnv() (*Config, error) {
 		idleMinutes = 15
 	}
 	cfg.BotHelperIdleTimeout = time.Duration(idleMinutes) * time.Minute
+	// Un tope de 0 es válido: la lectura falla en el acto ante cualquier FLOOD_WAIT.
+	cfg.ReadFloodWaitMax = getEnvAsSeconds("READ_FLOOD_WAIT_MAX_SECONDS", DefaultReadFloodWaitMax)
+	cfg.SyncFloodWaitMax = getEnvAsSeconds("SYNC_FLOOD_WAIT_MAX_SECONDS", DefaultSyncFloodWaitMax)
 	for _, token := range strings.Split(os.Getenv("TELEGRAM_BOT_TOKENS"), ",") {
 		if token = strings.TrimSpace(token); token != "" {
 			cfg.BotTokens = append(cfg.BotTokens, token)
@@ -188,6 +203,17 @@ func getEnvAsInt(key string, fallback int) int {
 	if val := strings.TrimSpace(os.Getenv(key)); val != "" {
 		if i, err := strconv.Atoi(val); err == nil {
 			return i
+		}
+	}
+	return fallback
+}
+
+// getEnvAsSeconds lee una duración en segundos (>= 0). Un valor ausente,
+// inválido o negativo usa fallback.
+func getEnvAsSeconds(key string, fallback time.Duration) time.Duration {
+	if val := strings.TrimSpace(os.Getenv(key)); val != "" {
+		if seconds, err := strconv.Atoi(val); err == nil && seconds >= 0 {
+			return time.Duration(seconds) * time.Second
 		}
 	}
 	return fallback

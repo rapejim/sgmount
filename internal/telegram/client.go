@@ -20,6 +20,7 @@ import (
 	"github.com/gotd/td/tg"
 
 	"github.com/rapejim/sgmount/internal/config"
+	"github.com/rapejim/sgmount/internal/floodwait"
 	"github.com/rapejim/sgmount/internal/model"
 )
 
@@ -69,6 +70,10 @@ type Client struct {
 	chunkMu          sync.Mutex
 	chunkFlights     map[chunkRequestKey]*chunkFlight
 
+	// floodGate recuerda el FLOOD_WAIT activo de upload.getFile en esta cuenta
+	// para rechazar en el acto las descargas que no puedan esperarlo (SGM-015).
+	floodGate floodwait.Gate
+
 	// ready publica a los lectores concurrentes (FUSE) que rawAPI, peer, channel,
 	// botHelpers y helperBots ya están inicializados. Ver ready.go.
 	ready readiness
@@ -114,7 +119,7 @@ func (c *Client) FindOldestDocumentDate(ctx context.Context) (int, error) {
 		return 0, errors.New("peer no configurado")
 	}
 
-	latestResult, err := retryFloodWait(ctx, 0, "último mensaje", func() (tg.MessagesMessagesClass, error) {
+	latestResult, err := retryFloodWait(ctx, c.cfg.SyncFloodWaitMax, 0, "último mensaje", func() (tg.MessagesMessagesClass, error) {
 		return logTelegramRequest("messages.getHistory.latest", []any{"limit", 1}, func() (tg.MessagesMessagesClass, error) {
 			return c.rawAPI.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: c.peer, Limit: 1})
 		})
@@ -148,7 +153,7 @@ func (c *Client) FindOldestDocumentDate(ctx context.Context) (int, error) {
 		for id := firstID; id <= lastID; id++ {
 			ids = append(ids, &tg.InputMessageID{ID: id})
 		}
-		result, err := retryFloodWait(ctx, 0, "bloque de IDs antiguos", func() (tg.MessagesMessagesClass, error) {
+		result, err := retryFloodWait(ctx, c.cfg.SyncFloodWaitMax, 0, "bloque de IDs antiguos", func() (tg.MessagesMessagesClass, error) {
 			return logTelegramRequest("channels.getMessages.oldest_probe", []any{"min_message_id", firstID, "max_message_id", lastID}, func() (tg.MessagesMessagesClass, error) {
 				return c.rawAPI.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{Channel: c.channel, ID: ids})
 			})
@@ -493,8 +498,18 @@ func FloodWaitDuration(err error) (time.Duration, bool) {
 	return time.Duration(seconds) * time.Second, true
 }
 
-func retryFloodWait[T any](ctx context.Context, topicID int, topicTitle string, operation func() (T, error)) (T, error) {
-	for {
+// syncFloodWaitMaxAttempts acota también las cadenas de FLOOD_WAIT cortos.
+const syncFloodWaitMaxAttempts = 10
+
+// retryFloodWait ejecuta operation y la reintenta tras cada FLOOD_WAIT, con un
+// tope de espera acumulada maxWait y de syncFloodWaitMaxAttempts intentos. Si
+// Telegram pide esperar más de lo que queda del tope, falla en el acto con un
+// *floodwait.Error en lugar de dormir para fallar después: la sincronización
+// se reanuda desde su checkpoint en el siguiente ciclo.
+func retryFloodWait[T any](ctx context.Context, maxWait time.Duration, topicID int, topicTitle string, operation func() (T, error)) (T, error) {
+	var zero T
+	var waited time.Duration
+	for attempt := 1; ; attempt++ {
 		result, err := operation()
 		if err == nil {
 			return result, nil
@@ -503,15 +518,20 @@ func retryFloodWait[T any](ctx context.Context, topicID int, topicTitle string, 
 		if !isFloodWait {
 			return result, err
 		}
-		slog.Warn("Telegram ha limitado temporalmente la petición; se reintentará", "topic_id", topicID, "title", topicTitle, "espera", wait, "err", err)
-		timer := time.NewTimer(wait)
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
-			var zero T
-			return zero, ctx.Err()
+		budget := maxWait - waited
+		if budget < 0 {
+			budget = 0
 		}
+		if wait > budget || attempt >= syncFloodWaitMaxAttempts {
+			slog.Warn("Telegram ha limitado la petición más allá del tope de espera; se abandona hasta el próximo ciclo",
+				"topic_id", topicID, "title", topicTitle, "espera", wait, "tope_restante", budget, "intento", attempt, "err", err)
+			return zero, &floodwait.Error{Wait: wait, Budget: budget, Err: err}
+		}
+		slog.Warn("Telegram ha limitado temporalmente la petición; se reintentará", "topic_id", topicID, "title", topicTitle, "espera", wait, "intento", attempt, "err", err)
+		if err := floodwait.Sleep(ctx, wait); err != nil {
+			return zero, err
+		}
+		waited += wait
 	}
 }
 
@@ -527,7 +547,7 @@ func (c *Client) FetchFilesInTopic(ctx context.Context, topicID int, topicTitle 
 
 	for {
 		// Obtener historial para el hilo del tema (reply_to_msg_id = topicID)
-		messagesRes, err := retryFloodWait(ctx, topicID, topicTitle, func() (tg.MessagesMessagesClass, error) {
+		messagesRes, err := retryFloodWait(ctx, c.cfg.SyncFloodWaitMax, topicID, topicTitle, func() (tg.MessagesMessagesClass, error) {
 			return logTelegramRequest("messages.getReplies", []any{"topic_id", topicID, "offset_id", offsetID, "limit", limit}, func() (tg.MessagesMessagesClass, error) {
 				return c.rawAPI.MessagesGetReplies(ctx, &tg.MessagesGetRepliesRequest{
 					Peer: c.peer, MsgID: topicID, OffsetID: offsetID, Limit: limit,
@@ -537,7 +557,7 @@ func (c *Client) FetchFilesInTopic(ctx context.Context, topicID int, topicTitle 
 		if err != nil {
 			// Si falla GetReplies, intentar GetHistory como fallback
 			slog.Debug("messages.getReplies falló; se probará messages.getHistory", "topic_id", topicID, "offset_id", offsetID, "err", err)
-			historyRes, hErr := retryFloodWait(ctx, topicID, topicTitle, func() (tg.MessagesMessagesClass, error) {
+			historyRes, hErr := retryFloodWait(ctx, c.cfg.SyncFloodWaitMax, topicID, topicTitle, func() (tg.MessagesMessagesClass, error) {
 				return logTelegramRequest("messages.getHistory", []any{"topic_id", topicID, "offset_id", offsetID, "limit", limit}, func() (tg.MessagesMessagesClass, error) {
 					return c.rawAPI.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
 						Peer: c.peer, OffsetID: offsetID, Limit: limit,
@@ -787,7 +807,7 @@ const (
 )
 
 func (c *Client) countSearchResults(ctx context.Context, extension string, minDate, maxDate int) (int, bool, error) {
-	result, err := retryFloodWait(ctx, 0, extension, func() (tg.MessagesMessagesClass, error) {
+	result, err := retryFloodWait(ctx, c.cfg.SyncFloodWaitMax, 0, extension, func() (tg.MessagesMessagesClass, error) {
 		return logTelegramRequest("messages.search.count", []any{"extension", extension, "min_date", minDate, "max_date", maxDate}, func() (tg.MessagesMessagesClass, error) {
 			return c.rawAPI.MessagesSearch(ctx, &tg.MessagesSearchRequest{
 				Peer: c.peer, Q: extension, Filter: &tg.InputMessagesFilterDocument{},
@@ -815,7 +835,7 @@ func (c *Client) searchFilesInDateRange(ctx context.Context, extension string, m
 	offsetID := 0
 	seenOffsets := make(map[int]struct{})
 	for {
-		result, err := retryFloodWait(ctx, 0, extension, func() (tg.MessagesMessagesClass, error) {
+		result, err := retryFloodWait(ctx, c.cfg.SyncFloodWaitMax, 0, extension, func() (tg.MessagesMessagesClass, error) {
 			return logTelegramRequest("messages.search", []any{"extension", extension, "min_date", minDate, "max_date", maxDate, "offset_id", offsetID, "limit", searchPageSize}, func() (tg.MessagesMessagesClass, error) {
 				return c.rawAPI.MessagesSearch(ctx, &tg.MessagesSearchRequest{
 					Peer: c.peer, Q: extension, Filter: &tg.InputMessagesFilterDocument{},
@@ -923,8 +943,16 @@ func isCancellation(err error) bool {
 // Las peticiones concurrentes del mismo chunk comparten una única descarga. Si
 // quien la lidera cancela su contexto (p. ej. una interrupción de FUSE) pero el
 // de un seguidor sigue vivo, el seguidor reintenta en lugar de heredar el error
-// de cancelación ajeno.
+// de cancelación ajeno. Lo mismo ocurre si el líder era una precarga que no
+// esperó un FLOOD_WAIT y el seguidor sí puede esperarlo.
+//
+// Ante FLOOD_WAIT, la descarga espera como mucho cfg.ReadFloodWaitMax desde el
+// inicio de la lectura; si no cabe, falla con un error que cumple
+// errors.Is(err, floodwait.ErrExceeded).
 func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex int, chunkSize int) ([]byte, error) {
+	// El tope de FLOOD_WAIT se cuenta desde el inicio de la lectura. Si quien
+	// llama (stream) ya lo registró, se conserva.
+	ctx = floodwait.WithStart(ctx, time.Now())
 	if err := c.waitUntilReady(ctx); err != nil {
 		return nil, err
 	}
@@ -939,6 +967,11 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 				return nil, ctx.Err()
 			}
 			if flight.err != nil && isCancellation(flight.err) && ctx.Err() == nil {
+				continue
+			}
+			// Una precarga no espera FLOOD_WAIT; un lector que sí puede esperar
+			// reintenta como líder en lugar de heredar ese fallo.
+			if floodwait.RetryableBy(ctx, flight.err) {
 				continue
 			}
 			return flight.data, flight.err

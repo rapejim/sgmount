@@ -64,6 +64,8 @@ nano .env
 | `POLL_INTERVAL_MINUTES` | `30` | Minutos entre comprobaciones periódicas de nuevos archivos. |
 | `CHUNK_SIZE_KB` | `1024` | Tamaño de bloque MTProto (1024 KB = 1 MB). |
 | `PREFETCH_CHUNKS` | `8` | Chunks contiguos a precargar en lecturas secuenciales. |
+| `READ_FLOOD_WAIT_MAX_SECONDS` | `60` | Segundos que una lectura puede esperar si Telegram limita las descargas (`FLOOD_WAIT`). Si Telegram pide esperar más, la lectura falla con un error de E/S en lugar de dejar el montaje colgado. Con `0` falla en el acto. La precarga nunca espera. |
+| `SYNC_FLOOD_WAIT_MAX_SECONDS` | `900` | Segundos que la sincronización puede esperar por `FLOOD_WAIT` en cada petición. Si se superan, la sincronización se interrumpe y el siguiente ciclo continúa donde se quedó. |
 
 ---
 
@@ -172,9 +174,15 @@ Una vez los contenedores estén corriendo:
 2. Añade una nueva biblioteca de tipo **Películas** o **Series de TV**.
 3. Selecciona la carpeta de contenido: `/media/telegram`.
 4. Observarás que cada tema del chat de Telegram aparece como una subcarpeta con sus archivos `.mkv`.
-5. **Recomendación para el escáner de Plex:**
-   - En la configuración de la biblioteca de Plex, desactiva la opción *"Actualizar mi biblioteca periódicamente"* a intervalos muy agresivos (ej. cada 15 minutos).
-   - `sgmount` ya almacena en caché las cabeceras analizadas por `ffprobe`, pero realizar escaneos completos innecesarios consume ancho de banda de Telegram y expone a posibles límites de peticiones (`FLOOD_WAIT`).
+5. **Recomendaciones para reducir el tráfico con Telegram:** cada fichero que Plex analiza se descarga en parte desde Telegram, y un tráfico alto provoca límites de peticiones (`FLOOD_WAIT`). Conviene desactivar o limitar las tareas de Plex que más leen:
+   - En *Ajustes → Biblioteca*: desactiva *"Actualizar mi biblioteca periódicamente"* o usa un intervalo largo, y desactiva *"Generar miniaturas de vista previa de vídeo"* y la generación de miniaturas de capítulos.
+   - En *Ajustes → Biblioteca* y en las *Tareas programadas*: desactiva la detección de intros y de créditos y el análisis profundo de medios.
+
+### Qué ve Plex cuando Telegram limita las descargas (`FLOOD_WAIT`)
+
+- **Los ficheros nunca desaparecen.** El listado de carpetas y los atributos (nombre, tamaño, fecha) se sirven desde la caché de metadatos de `sgmount`, sin consultar a Telegram. Un `FLOOD_WAIT` no hace que Plex retire elementos de la biblioteca.
+- **Las lecturas esperan como mucho `READ_FLOOD_WAIT_MAX_SECONDS`** (60 s por defecto). Si Telegram pide esperar más, la lectura falla con un error de E/S (`EIO`), y en los logs de `sgmount` aparece el aviso *"Lectura FUSE fallida por FLOOD_WAIT de Telegram"*. Mientras dura el límite, las lecturas nuevas fallan en el acto en lugar de acumularse bloqueadas.
+- **Efecto en Plex:** un elemento escaneado durante el límite puede quedar sin analizar (sin duración, códecs ni miniaturas), o una reproducción puede mostrar un error puntual. Se corrige cuando el límite expira: en el elemento, usa *"Analizar"* (o vuelve a escanear la biblioteca).
 
 ---
 
