@@ -14,6 +14,7 @@ import (
 
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
+	"github.com/rapejim/sgmount/internal/floodwait"
 	"github.com/rapejim/sgmount/internal/model"
 )
 
@@ -427,6 +428,16 @@ func (c *Client) refreshFileReference(ctx context.Context, file *model.FileItem)
 	return fmt.Errorf("no se encontró el documento %d en el mensaje %d", file.ID, file.MessageID)
 }
 
+// readFloodDeadline devuelve hasta cuándo puede esperar FLOOD_WAIT la lectura
+// en curso: cfg.ReadFloodWaitMax desde su inicio (floodwait.WithStart).
+func (c *Client) readFloodDeadline(ctx context.Context) time.Time {
+	start, ok := floodwait.Start(ctx)
+	if !ok {
+		start = time.Now()
+	}
+	return start.Add(c.cfg.ReadFloodWaitMax)
+}
+
 func (c *Client) fetchChunkAt(ctx context.Context, file *model.FileItem, partIndex, chunkSize int, loc *helperLocation) ([]byte, error) {
 	if c.isHelper {
 		select {
@@ -438,21 +449,27 @@ func (c *Client) fetchChunkAt(ctx context.Context, file *model.FileItem, partInd
 	}
 	offset := int64(partIndex) * int64(chunkSize)
 	req := &tg.UploadGetFileRequest{Location: &tg.InputDocumentFileLocation{ID: loc.id, AccessHash: loc.accessHash, FileReference: loc.fileReference}, Offset: offset, Limit: chunkSize}
+	deadline := c.readFloodDeadline(ctx)
+	// Un bot ayudante nunca espera: otro bot o el Userbot pueden servir el chunk.
+	gateCtx := ctx
+	if c.isHelper {
+		gateCtx = floodwait.WithoutWait(ctx)
+	}
 	for attempt := 1; ; attempt++ {
+		// Con un FLOOD_WAIT activo no se lanza la petición: se espera si cabe en
+		// el tope o se falla en el acto, sin gastar otra petición en Telegram.
+		if err := c.floodGate.Admit(gateCtx, deadline); err != nil {
+			if errors.Is(err, floodwait.ErrExceeded) {
+				slog.Debug("Descarga de chunk rechazada por FLOOD_WAIT activo", "file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "helper", c.isHelper, "err", err)
+			}
+			return nil, err
+		}
 		res, err := logTelegramRequest("upload.getFile", []any{"file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "attempt", attempt}, func() (tg.UploadFileClass, error) { return c.rawAPI.UploadGetFile(ctx, req) })
 		if err != nil {
 			if wait, ok := FloodWaitDuration(err); ok {
-				if c.isHelper {
-					return nil, err
-				}
-				timer := time.NewTimer(wait)
-				select {
-				case <-timer.C:
-					continue
-				case <-ctx.Done():
-					timer.Stop()
-					return nil, ctx.Err()
-				}
+				c.floodGate.Note(wait)
+				slog.Warn("Telegram ha limitado las descargas de chunks (FLOOD_WAIT)", "file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "espera", wait, "helper", c.isHelper, "bot", c.botUsername)
+				continue
 			}
 			return nil, err
 		}
