@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rapejim/sgmount/internal/cache"
+	"github.com/rapejim/sgmount/internal/floodwait"
 	"github.com/rapejim/sgmount/internal/model"
 )
 
@@ -85,8 +86,13 @@ func (r *FileReader) ReadAt(p []byte, offset int64) (int, error) {
 // ReadAtContext es como ReadAt, pero la lectura se interrumpe si ctx se cancela
 // (p. ej. cuando el kernel interrumpe la petición FUSE). La precarga en segundo
 // plano que dispara no hereda ctx: debe sobrevivir a la petición que la originó.
+//
+// El inicio de la lectura se registra en ctx (floodwait.WithStart) para que el
+// tope de espera por FLOOD_WAIT cubra la lectura completa, aunque abarque
+// varios chunks.
 func (r *FileReader) ReadAtContext(ctx context.Context, p []byte, offset int64) (totalRead int, readErr error) {
 	started := time.Now()
+	ctx = floodwait.WithStart(ctx, started)
 	slog.Debug("Solicitud de lectura de archivo", "file_name", r.file.FileName, "file_id", r.file.ID, "offset", offset, "requested_bytes", len(p))
 	defer func() {
 		slog.Debug("Lectura de archivo completada", "file_name", r.file.FileName, "file_id", r.file.ID, "offset", offset, "requested_bytes", len(p), "read_bytes", totalRead, "duration", time.Since(started), "err", readErr)
@@ -151,7 +157,8 @@ func (r *FileReader) ReadAtContext(ctx context.Context, p []byte, offset int64) 
 // getOrFetchChunk devuelve el chunk desde la caché o lo descarga. Las peticiones
 // concurrentes del mismo chunk comparten una descarga: si quien la lidera cancela
 // su contexto pero el del seguidor sigue vivo, el seguidor reintenta en lugar de
-// heredar un error de cancelación que no es suyo.
+// heredar un error de cancelación que no es suyo. Igual si quien la lidera es
+// una precarga que no esperó un FLOOD_WAIT y el seguidor sí puede esperarlo.
 //
 // Nunca devuelve (nil, nil): un seguidor recibe los datos del propio flight (no
 // depende de que la caché no los haya expulsado), el error del líder, o reintenta.
@@ -197,6 +204,10 @@ func (r *FileReader) getOrFetchChunk(ctx context.Context, partIndex int) ([]byte
 			slog.Debug("El líder de la descarga compartida se canceló; se reintenta", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex)
 			continue
 		}
+		if floodwait.RetryableBy(ctx, flight.err) {
+			slog.Debug("El líder de la descarga compartida era una precarga que no esperó un FLOOD_WAIT; se reintenta", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex)
+			continue
+		}
 		return nil, flight.err
 	}
 }
@@ -237,6 +248,11 @@ func (r *FileReader) fetchAndStore(ctx context.Context, partIndex int, flight *i
 	return data, nil
 }
 
+// prefetchContext marca ctx como precarga: sus descargas no esperan FLOOD_WAIT.
+func prefetchContext(ctx context.Context) context.Context {
+	return floodwait.WithoutWait(ctx)
+}
+
 // logPrefetchPanic registra con su stack un pánico recuperado en la precarga.
 func (r *FileReader) logPrefetchPanic(recovered any) {
 	slog.Error("Pánico recuperado durante la precarga de chunks", "file_name", r.file.FileName, "file_id", r.file.ID, "panic", recovered, "stack", string(debug.Stack()))
@@ -245,6 +261,10 @@ func (r *FileReader) logPrefetchPanic(recovered any) {
 // prefetchNextChunks corre en goroutines fuera de cualquier handler FUSE, así que
 // un pánico aquí tumbaría el proceso: se recupera y se registra. La precarga es
 // solo una optimización, de modo que abandonarla no afecta a la lectura.
+//
+// La precarga nunca espera un FLOOD_WAIT (floodwait.WithoutWait): si Telegram
+// limita las descargas, se abandona en el acto y libera la descarga compartida
+// para que una lectura en primer plano pueda reintentarla con su propio tope.
 func (r *FileReader) prefetchNextChunks(startPart int) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -278,14 +298,14 @@ func (r *FileReader) prefetchNextChunks(startPart int) {
 	}
 	if workers == 1 {
 		for _, targetPart := range targets {
-			if _, err := r.getOrFetchChunk(context.Background(), targetPart); err != nil {
+			if _, err := r.getOrFetchChunk(prefetchContext(context.Background()), targetPart); err != nil {
 				slog.Debug("Error durante prefetching de chunk", "file", r.file.FileName, "part", targetPart, "err", err)
 				break
 			}
 		}
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(prefetchContext(context.Background()))
 	defer cancel()
 	targetChan := make(chan int)
 	var workersWG sync.WaitGroup
