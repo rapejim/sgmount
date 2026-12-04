@@ -84,3 +84,38 @@ func TestConfigValidation(t *testing.T) {
 		t.Errorf("Intervalo esperado 45m, obtenido %v", cfg.PollInterval)
 	}
 }
+
+func TestFloodWaitLimits(t *testing.T) {
+	t.Setenv("TELEGRAM_API_ID", "12345")
+	t.Setenv("TELEGRAM_API_HASH", "abcdef0123456789")
+	t.Setenv("TELEGRAM_CHAT_ID", "-1001234567890")
+	t.Setenv("TELEGRAM_STRING_SESSION", "c2Vzc2lvbg==")
+
+	cases := []struct {
+		name           string
+		read, sync     string
+		wantRead, want time.Duration
+	}{
+		{"por defecto", "", "", DefaultReadFloodWaitMax, DefaultSyncFloodWaitMax},
+		{"valores explícitos", "30", "120", 30 * time.Second, 2 * time.Minute},
+		{"cero es válido", "0", "0", 0, 0},
+		{"negativo usa el valor por defecto", "-5", "-1", DefaultReadFloodWaitMax, DefaultSyncFloodWaitMax},
+		{"no numérico usa el valor por defecto", "abc", "1m", DefaultReadFloodWaitMax, DefaultSyncFloodWaitMax},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("READ_FLOOD_WAIT_MAX_SECONDS", tc.read)
+			t.Setenv("SYNC_FLOOD_WAIT_MAX_SECONDS", tc.sync)
+			cfg, err := LoadFromEnv()
+			if err != nil {
+				t.Fatalf("LoadFromEnv() error = %v", err)
+			}
+			if cfg.ReadFloodWaitMax != tc.wantRead {
+				t.Errorf("ReadFloodWaitMax = %s, se esperaba %s", cfg.ReadFloodWaitMax, tc.wantRead)
+			}
+			if cfg.SyncFloodWaitMax != tc.want {
+				t.Errorf("SyncFloodWaitMax = %s, se esperaba %s", cfg.SyncFloodWaitMax, tc.want)
+			}
+		})
+	}
+}
