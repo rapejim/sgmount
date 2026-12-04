@@ -84,6 +84,10 @@ type chunkFlight struct {
 	err  error
 }
 
+// errChunkFetchAborted lo ven los seguidores de una descarga compartida cuando
+// el líder terminó sin resultado (p. ej. porque la descarga entró en pánico).
+var errChunkFetchAborted = errors.New("descarga de chunk abortada")
+
 // NewClient inicializa la conexión con Telegram según la configuración.
 func NewClient(cfg *config.Config) *Client {
 	return &Client{
@@ -907,9 +911,11 @@ func (c *Client) fileFromSearchMessage(message *tg.Message, extension string) *m
 	}
 }
 
-// isContextError indica si err procede de la cancelación o el vencimiento de un contexto.
-func isContextError(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+// isCancellation indica si err procede de la cancelación de un contexto. Un
+// vencimiento (DeadlineExceeded) no cuenta: puede ser un timeout real de la
+// descarga y reintentarlo multiplicaría la espera de los seguidores.
+func isCancellation(err error) bool {
+	return errors.Is(err, context.Canceled)
 }
 
 // FetchChunk descarga un bloque específico de datos mediante MTProto upload.getFile.
@@ -932,7 +938,7 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
-			if flight.err != nil && isContextError(flight.err) && ctx.Err() == nil {
+			if flight.err != nil && isCancellation(flight.err) && ctx.Err() == nil {
 				continue
 			}
 			return flight.data, flight.err
@@ -940,20 +946,32 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 		flight := &chunkFlight{done: make(chan struct{})}
 		c.chunkFlights[key] = flight
 		c.chunkMu.Unlock()
-		var data []byte
-		var err error
-		if c.botHelpers {
-			data, err = c.fetchChunkWithHelper(ctx, file, partIndex, chunkSize)
-		} else {
-			data, err = c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
-		}
+		return c.leadChunkFlight(ctx, key, flight, file, partIndex, chunkSize)
+	}
+}
+
+// leadChunkFlight descarga el chunk como líder de flight y publica el resultado.
+//
+// El flight se libera siempre, también si la descarga entra en pánico: el pánico
+// se propaga a quien llama (que lo recupera en el borde FUSE o en la precarga),
+// pero antes los seguidores reciben errChunkFetchAborted y la clave deja de
+// quedar ocupada para siempre.
+func (c *Client) leadChunkFlight(ctx context.Context, key chunkRequestKey, flight *chunkFlight, file *model.FileItem, partIndex int, chunkSize int) ([]byte, error) {
+	var data []byte
+	err := errChunkFetchAborted // lo que verían los seguidores si la descarga no vuelve
+	defer func() {
 		c.chunkMu.Lock()
 		flight.data, flight.err = data, err
 		delete(c.chunkFlights, key)
 		close(flight.done)
 		c.chunkMu.Unlock()
-		return data, err
+	}()
+	if c.botHelpers {
+		data, err = c.fetchChunkWithHelper(ctx, file, partIndex, chunkSize)
+	} else {
+		data, err = c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
 	}
+	return data, err
 }
 
 // HelperParallelism lets FUSE pipeline chunks only when multiple helpers are ready.
