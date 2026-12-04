@@ -2,9 +2,11 @@ package stream
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -59,9 +61,22 @@ func NewFileReader(
 	}
 }
 
+// isContextError indica si err procede de la cancelación o el vencimiento de un contexto.
+func isContextError(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
 // ReadAt lee len(p) bytes desde el offset indicado sin modificar el cursor.
-// Satisface la interfaz io.ReaderAt requerida por sistemas de archivos FUSE.
-func (r *FileReader) ReadAt(p []byte, offset int64) (totalRead int, readErr error) {
+// Satisface la interfaz io.ReaderAt; no es cancelable. Los llamadores que
+// disponen de un contexto (FUSE) deben usar ReadAtContext.
+func (r *FileReader) ReadAt(p []byte, offset int64) (int, error) {
+	return r.ReadAtContext(context.Background(), p, offset)
+}
+
+// ReadAtContext es como ReadAt, pero la lectura se interrumpe si ctx se cancela
+// (p. ej. cuando el kernel interrumpe la petición FUSE). La precarga en segundo
+// plano que dispara no hereda ctx: debe sobrevivir a la petición que la originó.
+func (r *FileReader) ReadAtContext(ctx context.Context, p []byte, offset int64) (totalRead int, readErr error) {
 	started := time.Now()
 	slog.Debug("Solicitud de lectura de archivo", "file_name", r.file.FileName, "file_id", r.file.ID, "offset", offset, "requested_bytes", len(p))
 	defer func() {
@@ -86,8 +101,6 @@ func (r *FileReader) ReadAt(p []byte, offset int64) (totalRead int, readErr erro
 
 	startChunk := int(offset / int64(r.chunkSize))
 	endChunk := int((offset + bytesToRead - 1) / int64(r.chunkSize))
-
-	ctx := context.Background()
 
 	for chunkIdx := startChunk; chunkIdx <= endChunk; chunkIdx++ {
 		chunkData, err := r.getOrFetchChunk(ctx, chunkIdx)
@@ -126,31 +139,49 @@ func (r *FileReader) ReadAt(p []byte, offset int64) (totalRead int, readErr erro
 	return totalRead, nil
 }
 
+// getOrFetchChunk devuelve el chunk desde la caché o lo descarga. Las peticiones
+// concurrentes del mismo chunk comparten una descarga: si quien la lidera cancela
+// su contexto pero el del seguidor sigue vivo, el seguidor reintenta en lugar de
+// heredar un error de cancelación que no es suyo.
 func (r *FileReader) getOrFetchChunk(ctx context.Context, partIndex int) ([]byte, error) {
-	// 1. Revisar caché
-	if data, ok := r.cache.Get(r.file.ID, partIndex); ok {
-		slog.Debug("Chunk servido desde caché", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "bytes", len(data))
-		return data, nil
-	}
+	for {
+		// 1. Revisar caché
+		if data, ok := r.cache.Get(r.file.ID, partIndex); ok {
+			slog.Debug("Chunk servido desde caché", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "bytes", len(data))
+			return data, nil
+		}
 
-	// 2. Control de concurrencia: Evitar que múltiples hilos descarguen el mismo chunk
-	r.inflightMu.Lock()
-	flight, exists := r.inflight[partIndex]
-	if exists {
+		// 2. Control de concurrencia: Evitar que múltiples hilos descarguen el mismo chunk
+		r.inflightMu.Lock()
+		flight, exists := r.inflight[partIndex]
+		if !exists {
+			flight = &inFlightChunk{done: make(chan struct{})}
+			r.inflight[partIndex] = flight
+			r.inflightMu.Unlock()
+			return r.fetchAndStore(ctx, partIndex, flight)
+		}
 		r.inflightMu.Unlock()
+
 		slog.Debug("Esperando descarga compartida de chunk", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex)
-		<-flight.done // Esperar a que la descarga en curso termine
+		select {
+		case <-flight.done: // La descarga en curso terminó
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 		if data, ok := r.cache.Get(r.file.ID, partIndex); ok {
 			slog.Debug("Chunk compartido disponible en caché", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "bytes", len(data))
 			return data, nil
 		}
+		if flight.err != nil && isContextError(flight.err) && ctx.Err() == nil {
+			slog.Debug("El líder de la descarga compartida se canceló; se reintenta", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex)
+			continue
+		}
 		return nil, flight.err
 	}
+}
 
-	flight = &inFlightChunk{done: make(chan struct{})}
-	r.inflight[partIndex] = flight
-	r.inflightMu.Unlock()
-
+// fetchAndStore descarga el chunk como líder de flight y lo guarda en caché.
+func (r *FileReader) fetchAndStore(ctx context.Context, partIndex int, flight *inFlightChunk) ([]byte, error) {
 	defer func() {
 		r.inflightMu.Lock()
 		delete(r.inflight, partIndex)
@@ -174,7 +205,20 @@ func (r *FileReader) getOrFetchChunk(ctx context.Context, partIndex int) ([]byte
 	return data, nil
 }
 
+// logPrefetchPanic registra con su stack un pánico recuperado en la precarga.
+func (r *FileReader) logPrefetchPanic(recovered any) {
+	slog.Error("Pánico recuperado durante la precarga de chunks", "file_name", r.file.FileName, "file_id", r.file.ID, "panic", recovered, "stack", string(debug.Stack()))
+}
+
+// prefetchNextChunks corre en goroutines fuera de cualquier handler FUSE, así que
+// un pánico aquí tumbaría el proceso: se recupera y se registra. La precarga es
+// solo una optimización, de modo que abandonarla no afecta a la lectura.
 func (r *FileReader) prefetchNextChunks(startPart int) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			r.logPrefetchPanic(recovered)
+		}
+	}()
 	slog.Debug("Iniciando precarga de chunks", "file_name", r.file.FileName, "file_id", r.file.ID, "start_part", startPart, "prefetch_chunks", r.prefetchChunks)
 	totalParts := int((r.file.FileSize + int64(r.chunkSize) - 1) / int64(r.chunkSize))
 	var targets []int
@@ -217,6 +261,14 @@ func (r *FileReader) prefetchNextChunks(startPart int) {
 		workersWG.Add(1)
 		go func() {
 			defer workersWG.Done()
+			// Si un worker entra en pánico se cancela el resto para que el
+			// productor no se quede bloqueado enviando objetivos.
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					r.logPrefetchPanic(recovered)
+					cancel()
+				}
+			}()
 			for targetPart := range targetChan {
 				if _, err := r.getOrFetchChunk(ctx, targetPart); err != nil {
 					slog.Debug("Error durante prefetching de chunk", "file", r.file.FileName, "part", targetPart, "err", err)

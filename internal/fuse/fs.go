@@ -2,10 +2,12 @@ package fuse
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"syscall"
 	"time"
@@ -291,13 +293,30 @@ type FileHandle struct {
 
 var _ = (gofuse.FileReader)((*FileHandle)(nil))
 
-// Read satisface gofuse.FileReader delegando en FileReader.ReadAt.
-func (fh *FileHandle) Read(ctx context.Context, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
+// Read satisface gofuse.FileReader delegando en FileReader.ReadAtContext.
+//
+// El contexto de la petición FUSE se propaga hasta la descarga: si el kernel
+// interrumpe la lectura (p. ej. Plex cierra el fichero o salta a otra posición)
+// se abandona la espera y se responde EINTR en lugar de bloquear un worker.
+//
+// Un pánico dentro de un handler FUSE no se recupera por sí solo y tumbaría el
+// proceso entero, dejando además el montaje huérfano. Se recupera en este borde,
+// se registra con su stack (para no ocultar el defecto) y se responde EIO.
+func (fh *FileHandle) Read(ctx context.Context, dest []byte, off int64) (result fuse.ReadResult, errno syscall.Errno) {
 	started := time.Now()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.Error("Pánico recuperado en lectura FUSE", "offset", off, "requested_bytes", len(dest), "panic", recovered, "stack", string(debug.Stack()))
+			result, errno = nil, syscall.EIO
+		}
+	}()
 	slog.Debug("Petición de lectura FUSE", "offset", off, "requested_bytes", len(dest))
-	n, err := fh.reader.ReadAt(dest, off)
+	n, err := fh.reader.ReadAtContext(ctx, dest, off)
 	if err != nil && n == 0 {
 		slog.Debug("Lectura FUSE fallida", "offset", off, "requested_bytes", len(dest), "duration", time.Since(started), "err", err)
+		if errors.Is(err, context.Canceled) {
+			return nil, syscall.EINTR
+		}
 		return nil, syscall.EIO
 	}
 	slog.Debug("Lectura FUSE completada", "offset", off, "requested_bytes", len(dest), "read_bytes", n, "duration", time.Since(started), "err", err)

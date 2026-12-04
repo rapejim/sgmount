@@ -86,11 +86,10 @@ func main() {
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
-	// Iniciar conexión Telegram en una goroutine
-	readyChan := make(chan struct{})
+	// Iniciar conexión Telegram en una goroutine. La readiness la publica el propio
+	// cliente (Client.WaitReady), la misma que usan las lecturas FUSE.
 	go func() {
 		err := tgClient.Start(ctx, func(clientCtx context.Context) error {
-			close(readyChan)
 			<-clientCtx.Done()
 			return nil
 		})
@@ -101,15 +100,16 @@ func main() {
 	}()
 
 	slog.Info("Esperando conexión y autenticación con Telegram...")
+	readyResult := make(chan error, 1)
+	go func() { readyResult <- tgClient.WaitReady(ctx) }()
 	select {
-	case <-readyChan:
+	case err := <-readyResult:
+		if err != nil {
+			// Cubre el fallo de arranque, el tiempo de espera agotado y la cancelación del contexto.
+			slog.Error("Telegram no llegó a estar listo", "err", err)
+			return
+		}
 		slog.Info("Conexión con Telegram lista")
-	case <-ctx.Done():
-		slog.Error("Se canceló la conexión con Telegram antes de estar lista")
-		return
-	case <-time.After(30 * time.Second):
-		slog.Error("Tiempo de espera agotado conectando con Telegram")
-		return
 	case <-sigChan:
 		slog.Info("Interrupción recibida antes de conectar")
 		return
