@@ -89,6 +89,9 @@ sgmount/
    - User Session normal: **Máximo 2 GB**.
    - User Session Premium: **Hasta 4 GB** por archivo.
 4. **Bots ayudantes:** No necesitan estar añadidos al supergrupo ni tener privacidad de grupo desactivada. El Userbot comprueba el chat privado, borra el mensaje de prueba, archiva el diálogo si hace falta y envía copias bajo demanda. Las copias antiguas se limpian al iniciar y las actuales tras el timeout de inactividad. Cada bot usa su propia referencia para `upload.getFile`.
+   - **Borrado verificado (SGM-019):** los IDs de mensajes privados comparten un único espacio en la cuenta del Userbot y el borrado usa `Revoke: true`, así que nunca se borra un ID sin comprobarlo antes (`internal/telegram/helper_cleanup.go`). `sentMessageID` solo acepta el mensaje saliente del chat del bot con el texto enviado (correlado por `random_id` vía `UpdateMessageID`), y `deleteHelperMessages` vuelve a consultar los IDs con `messages.getMessages` y descarta (y registra) los que sean entrantes, de otro chat o con otro texto.
+   - **Cancelaciones:** si se cancela `prepareHelperCopies`, sus copias se borran en segundo plano (por ID verificado o, si no se llegó a conocer, por la etiqueta exacta en el historial reciente del bot) y el estado no se queda en caché: las lecturas que esperaban esa preparación la reintentan. Si ningún bot confirma la copia, también se borra al momento.
+   - **Al arrancar:** se revisan hasta 10 páginas de 100 mensajes de cada chat de ayudante y se registra cuántas copias huérfanas (p. ej. de un proceso que murió) se eliminan.
 
 ### 3.2. Chunks y Descargas (`upload.getFile`)
 - Telegram MTProto exige que los bloques solicitados mediante `upload.getFile` cumplan las siguientes restricciones:
