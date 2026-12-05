@@ -178,6 +178,13 @@ Una vez los contenedores estén corriendo:
    - En *Ajustes → Biblioteca*: desactiva *"Actualizar mi biblioteca periódicamente"* o usa un intervalo largo, y desactiva *"Generar miniaturas de vista previa de vídeo"* y la generación de miniaturas de capítulos.
    - En *Ajustes → Biblioteca* y en las *Tareas programadas*: desactiva la detección de intros y de créditos y el análisis profundo de medios.
 
+### Nombres de carpetas y ficheros
+
+Los títulos de los temas y los nombres de los ficheros se publican **saneados** para que un nombre extraño subido al grupo no rompa el listado de Plex:
+
+- `/`, caracteres de control e invisibles se sustituyen por `_` (p. ej. el tema `Serie/Temporada 1` aparece como `Serie_Temporada 1`). Los nombres de más de 255 bytes se recortan conservando la extensión, y los que quedan vacíos o son `.` o `..` aparecen como `topic_<ID>` o `file_<ID>`.
+- Si dos temas tienen el mismo título, o dos ficheros el mismo nombre en una carpeta, el más antiguo conserva el nombre y los demás llevan su ID entre paréntesis: `Duplicado (1234)`, `Pelicula (5678).mkv`. Estos nombres no cambian entre sincronizaciones.
+
 ### Qué ve Plex cuando Telegram limita las descargas (`FLOOD_WAIT`)
 
 - **Los ficheros nunca desaparecen.** El listado de carpetas y los atributos (nombre, tamaño, fecha) se sirven desde la caché de metadatos de `sgmount`, sin consultar a Telegram. Un `FLOOD_WAIT` no hace que Plex retire elementos de la biblioteca.
