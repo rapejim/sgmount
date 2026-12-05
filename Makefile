@@ -6,7 +6,7 @@ help:
 	@echo "Comandos disponibles:"
 	@echo "  make build         - Compila los binarios locales de sgmount y auth"
 	@echo "  make test          - Ejecuta los tests unitarios"
-	@echo "  make auth          - Ejecuta la herramienta interactiva para generar TELEGRAM_STRING_SESSION"
+	@echo "  make auth          - Genera la sesión de usuario en ./telegram_session (0600)"
 	@echo "  make docker-build  - Construye la imagen Docker local"
 	@echo "  make up            - Inicia los servicios con docker-compose"
 	@echo "  make down          - Detiene los servicios"
