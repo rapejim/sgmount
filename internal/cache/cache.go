@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 
+	"github.com/rapejim/sgmount/internal/fsname"
 	"github.com/rapejim/sgmount/internal/model"
 )
 
@@ -92,14 +94,40 @@ func (c *MemoryChunkCache) Put(fileID int64, partIndex int, data []byte) {
 	c.currBytes += dataLen
 }
 
+// TopicEntry es un tema tal como se publica en el montaje: Name es su nombre
+// de carpeta saneado y único (SGM-012); Topic.Title conserva el título original.
+type TopicEntry struct {
+	Name  string
+	Topic *model.Topic
+}
+
+// FileEntry es un fichero tal como se publica en el montaje: Name es su nombre
+// saneado y único en su directorio (SGM-012); File.FileName conserva el
+// nombre original de Telegram.
+type FileEntry struct {
+	Name string
+	File *model.FileItem
+}
+
 // MetadataStore gestiona en memoria y disco el árbol de temas y archivos para FUSE.
+//
+// Los títulos de tema y nombres de fichero los elige quien sube el contenido.
+// El almacén guarda los originales (también en metadata.json) y mantiene aparte
+// un índice de nombres visibles, saneados y desduplicados con el paquete
+// fsname, que se reconstruye tras cada cambio (rebuildNamesLocked). Readdir y
+// Lookup usan solo ese índice, así que siempre ven el mismo nombre.
 type MetadataStore struct {
 	mu           sync.RWMutex
 	cacheDir     string
 	topicsByID   map[int]*model.Topic
-	topicsByName map[string]*model.Topic
 	filesByTopic map[int][]*model.FileItem
 	filesByID    map[int64]*model.FileItem
+
+	// Índice de nombres visibles, derivado de lo anterior.
+	topicsByName map[string]*model.Topic
+	topicEntries []TopicEntry
+	filesByName  map[int]map[string]*model.FileItem
+	fileEntries  map[int][]FileEntry
 }
 
 // NewMetadataStore inicializa el almacén de metadatos.
@@ -111,6 +139,8 @@ func NewMetadataStore(cacheDir string) *MetadataStore {
 		cacheDir:     cacheDir,
 		topicsByID:   make(map[int]*model.Topic),
 		topicsByName: make(map[string]*model.Topic),
+		filesByName:  make(map[int]map[string]*model.FileItem),
+		fileEntries:  make(map[int][]FileEntry),
 		filesByTopic: make(map[int][]*model.FileItem),
 		filesByID:    make(map[int64]*model.FileItem),
 	}
@@ -121,9 +151,9 @@ func NewMetadataStore(cacheDir string) *MetadataStore {
 func (s *MetadataStore) SyncState(topics []*model.Topic, filesByTopic map[int][]*model.FileItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.rebuildNamesLocked()
 
 	s.topicsByID = make(map[int]*model.Topic)
-	s.topicsByName = make(map[string]*model.Topic)
 	s.filesByTopic = make(map[int][]*model.FileItem)
 	s.filesByID = make(map[int64]*model.FileItem)
 
@@ -131,7 +161,6 @@ func (s *MetadataStore) SyncState(topics []*model.Topic, filesByTopic map[int][]
 		files, ok := filesByTopic[t.ID]
 		if ok && len(files) > 0 {
 			s.topicsByID[t.ID] = t
-			s.topicsByName[t.Title] = t
 			s.filesByTopic[t.ID] = files
 			for _, f := range files {
 				s.filesByID[f.ID] = f
@@ -144,9 +173,9 @@ func (s *MetadataStore) SyncState(topics []*model.Topic, filesByTopic map[int][]
 func (s *MetadataStore) SyncFlatFiles(files []*model.FileItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.rebuildNamesLocked()
 
 	s.topicsByID = make(map[int]*model.Topic)
-	s.topicsByName = make(map[string]*model.Topic)
 	s.filesByTopic = make(map[int][]*model.FileItem)
 	s.filesByID = make(map[int64]*model.FileItem)
 	if len(files) == 0 {
@@ -163,8 +192,8 @@ func (s *MetadataStore) SyncFlatFiles(files []*model.FileItem) {
 func (s *MetadataStore) SyncMovieFiles(topics []*model.Topic, rootFiles []*model.FileItem, filesByTopic map[int][]*model.FileItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.rebuildNamesLocked()
 	s.topicsByID = make(map[int]*model.Topic)
-	s.topicsByName = make(map[string]*model.Topic)
 	s.filesByTopic = make(map[int][]*model.FileItem)
 	s.filesByID = make(map[int64]*model.FileItem)
 	s.filesByTopic[0] = append([]*model.FileItem(nil), rootFiles...)
@@ -179,7 +208,6 @@ func (s *MetadataStore) SyncMovieFiles(topics []*model.Topic, rootFiles []*model
 			continue
 		}
 		s.topicsByID[topic.ID] = topic
-		s.topicsByName[topic.Title] = topic
 		s.filesByTopic[topic.ID] = append([]*model.FileItem(nil), files...)
 		for _, file := range files {
 			s.filesByID[file.ID] = file
@@ -192,6 +220,7 @@ func (s *MetadataStore) SyncMovieFiles(topics []*model.Topic, rootFiles []*model
 func (s *MetadataStore) MergeFlatFiles(files []*model.FileItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.rebuildNamesLocked()
 	byID := make(map[int64]*model.FileItem, len(s.filesByTopic[0])+len(files))
 	for _, file := range s.filesByTopic[0] {
 		byID[file.ID] = file
@@ -212,9 +241,9 @@ func (s *MetadataStore) MergeFlatFiles(files []*model.FileItem) {
 func (s *MetadataStore) MergeState(topics []*model.Topic, filesByTopic map[int][]*model.FileItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.rebuildNamesLocked()
 	for _, topic := range topics {
 		s.topicsByID[topic.ID] = topic
-		s.topicsByName[topic.Title] = topic
 	}
 	for topicID, files := range filesByTopic {
 		byID := make(map[int64]*model.FileItem, len(s.filesByTopic[topicID])+len(files))
@@ -237,12 +266,11 @@ func (s *MetadataStore) MergeState(topics []*model.Topic, filesByTopic map[int][
 func (s *MetadataStore) SetTopics(topics []*model.Topic) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.rebuildNamesLocked()
 
 	s.topicsByID = make(map[int]*model.Topic)
-	s.topicsByName = make(map[string]*model.Topic)
 	for _, t := range topics {
 		s.topicsByID[t.ID] = t
-		s.topicsByName[t.Title] = t
 	}
 }
 
@@ -260,7 +288,18 @@ func (s *MetadataStore) GetTopics() []*model.Topic {
 	return list
 }
 
-// GetTopicByName busca un tema por su título exacto, siempre que contenga al menos un archivo compatible.
+// TopicEntries devuelve los temas con al menos un archivo compatible, con su
+// nombre de carpeta visible, ordenados por nombre.
+func (s *MetadataStore) TopicEntries() []TopicEntry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return append([]TopicEntry(nil), s.topicEntries...)
+}
+
+// GetTopicByName busca un tema por su nombre de carpeta visible (el título
+// saneado y desduplicado, ver TopicEntries), siempre que contenga al menos un
+// archivo compatible.
 func (s *MetadataStore) GetTopicByName(name string) (*model.Topic, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -277,6 +316,7 @@ func (s *MetadataStore) GetTopicByName(name string) (*model.Topic, bool) {
 func (s *MetadataStore) SetFilesForTopic(topicID int, files []*model.FileItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.rebuildNamesLocked()
 
 	// Limpiar referencias anteriores de este tema en filesByID
 	if prevFiles, ok := s.filesByTopic[topicID]; ok {
@@ -287,10 +327,7 @@ func (s *MetadataStore) SetFilesForTopic(topicID int, files []*model.FileItem) {
 
 	if len(files) == 0 {
 		delete(s.filesByTopic, topicID)
-		if t, ok := s.topicsByID[topicID]; ok {
-			delete(s.topicsByID, topicID)
-			delete(s.topicsByName, t.Title)
-		}
+		delete(s.topicsByID, topicID)
 		return
 	}
 
@@ -332,21 +369,137 @@ func (s *MetadataStore) GetFileByID(fileID int64) (*model.FileItem, bool) {
 	return f, ok
 }
 
-// GetFileByNameInTopic busca un archivo por nombre dentro de un tema específico.
+// GetFileByNameInTopic busca un archivo por su nombre visible (saneado y
+// único, ver TopicFileEntries) dentro de un tema. El tema 0 es la raíz.
 func (s *MetadataStore) GetFileByNameInTopic(topicID int, fileName string) (*model.FileItem, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	files, ok := s.filesByTopic[topicID]
-	if !ok {
-		return nil, false
+	f, ok := s.filesByName[topicID][fileName]
+	return f, ok
+}
+
+// TopicFileEntries devuelve los archivos de un tema con su nombre visible,
+// ordenados por nombre. El tema 0 es la raíz (modos flat y movies).
+func (s *MetadataStore) TopicFileEntries(topicID int) []FileEntry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return append([]FileEntry(nil), s.fileEntries[topicID]...)
+}
+
+// RootFileEntries devuelve los archivos publicados en la raíz con su nombre
+// visible, que nunca coincide con el de una carpeta de tema. Si no hay índice
+// plano (caché de otro modo de contenido), publica todos los archivos.
+func (s *MetadataStore) RootFileEntries() []FileEntry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if _, ok := s.filesByTopic[0]; ok {
+		return append([]FileEntry(nil), s.fileEntries[0]...)
 	}
-	for _, f := range files {
-		if f.FileName == fileName {
-			return f, true
+	var files []*model.FileItem
+	for _, topicFiles := range s.filesByTopic {
+		files = append(files, topicFiles...)
+	}
+	return namedFiles(files, s.topicsByName)
+}
+
+// LookupRootFile busca por nombre visible un archivo publicado en la raíz.
+func (s *MetadataStore) LookupRootFile(name string) (*model.FileItem, bool) {
+	s.mu.RLock()
+	_, flat := s.filesByTopic[0]
+	file, ok := s.filesByName[0][name]
+	s.mu.RUnlock()
+	if flat {
+		return file, ok
+	}
+	for _, entry := range s.RootFileEntries() {
+		if entry.Name == name {
+			return entry.File, true
 		}
 	}
 	return nil, false
+}
+
+// rebuildNamesLocked recalcula el índice de nombres visibles a partir de los
+// temas y archivos indexados (SGM-012). Se llama con s.mu tomado en escritura
+// tras cada cambio. El resultado depende solo del contenido del índice, no del
+// orden en que llegó, así que los nombres son estables entre sincronizaciones.
+func (s *MetadataStore) rebuildNamesLocked() {
+	topics := make([]*model.Topic, 0, len(s.topicsByID))
+	for id, topic := range s.topicsByID {
+		if len(s.filesByTopic[id]) > 0 {
+			topics = append(topics, topic)
+		}
+	}
+	items := make([]fsname.Item, len(topics))
+	for i, topic := range topics {
+		items[i] = fsname.Item{
+			Raw:      topic.Title,
+			Fallback: fmt.Sprintf("topic_%d", topic.ID),
+			Order:    int64(topic.ID),
+			Suffix:   fmt.Sprintf(" (%d)", topic.ID),
+		}
+	}
+	names := fsname.Assign(items, nil, false)
+
+	s.topicsByName = make(map[string]*model.Topic, len(topics))
+	s.topicEntries = make([]TopicEntry, len(topics))
+	for i, topic := range topics {
+		s.topicsByName[names[i]] = topic
+		s.topicEntries[i] = TopicEntry{Name: names[i], Topic: topic}
+	}
+	sort.Slice(s.topicEntries, func(a, b int) bool { return s.topicEntries[a].Name < s.topicEntries[b].Name })
+
+	s.filesByName = make(map[int]map[string]*model.FileItem, len(s.filesByTopic))
+	s.fileEntries = make(map[int][]FileEntry, len(s.filesByTopic))
+	for topicID, files := range s.filesByTopic {
+		// En la raíz (modo movies) los archivos comparten directorio con las
+		// carpetas de tema: no pueden tomar un nombre de carpeta.
+		var reserved map[string]*model.Topic
+		if topicID == 0 {
+			reserved = s.topicsByName
+		}
+		entries := namedFiles(files, reserved)
+		byName := make(map[string]*model.FileItem, len(entries))
+		for _, entry := range entries {
+			byName[entry.Name] = entry.File
+		}
+		s.filesByName[topicID] = byName
+		s.fileEntries[topicID] = entries
+	}
+}
+
+// namedFiles asigna a cada archivo un nombre visible válido y único que no
+// coincide con ninguna clave de reserved. En una colisión conserva el nombre el
+// mensaje más antiguo y los demás reciben " (ID de mensaje)" antes de la
+// extensión. Devuelve las entradas ordenadas por nombre.
+func namedFiles(files []*model.FileItem, reserved map[string]*model.Topic) []FileEntry {
+	items := make([]fsname.Item, len(files))
+	for i, file := range files {
+		items[i] = fsname.Item{
+			Raw:      file.FileName,
+			Fallback: fmt.Sprintf("file_%d", file.ID),
+			Order:    int64(file.MessageID),
+			Tiebreak: file.ID,
+			Suffix:   fmt.Sprintf(" (%d)", file.MessageID),
+		}
+	}
+	var taken map[string]bool
+	if len(reserved) > 0 {
+		taken = make(map[string]bool, len(reserved))
+		for name := range reserved {
+			taken[name] = true
+		}
+	}
+	names := fsname.Assign(items, taken, true)
+	entries := make([]FileEntry, len(files))
+	for i, file := range files {
+		entries[i] = FileEntry{Name: names[i], File: file}
+	}
+	sort.Slice(entries, func(a, b int) bool { return entries[a].Name < entries[b].Name })
+	return entries
 }
 
 type metadataSnapshot struct {
@@ -471,9 +624,9 @@ func (s *MetadataStore) LoadFromDisk() error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.rebuildNamesLocked()
 
 	s.topicsByID = make(map[int]*model.Topic)
-	s.topicsByName = make(map[string]*model.Topic)
 	s.filesByTopic = make(map[int][]*model.FileItem)
 	s.filesByID = make(map[int64]*model.FileItem)
 
@@ -481,7 +634,6 @@ func (s *MetadataStore) LoadFromDisk() error {
 		files, ok := snap.Files[t.ID]
 		if ok && len(files) > 0 {
 			s.topicsByID[t.ID] = t
-			s.topicsByName[t.Title] = t
 			s.filesByTopic[t.ID] = files
 			for _, f := range files {
 				s.filesByID[f.ID] = f
