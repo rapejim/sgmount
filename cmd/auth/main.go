@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"strconv"
@@ -47,13 +49,28 @@ func (t *TerminalAuth) SignUp(ctx context.Context) (auth.UserInfo, error) {
 }
 
 func main() {
+	opts, err := parseOptions(os.Args[1:], os.Getenv, os.Stderr)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(2)
+	}
+	// Se valida antes del login: si el destino no sirve, no se crea una
+	// sesión en Telegram que luego no se pueda guardar.
+	if err := checkOutput(opts, isTerminal(os.Stdout)); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+
 	reader := bufio.NewReader(os.Stdin)
 
 	fmt.Println("================================================================")
 	fmt.Println("      Generador de TELEGRAM_STRING_SESSION para sgmount         ")
 	fmt.Println("================================================================")
 	fmt.Println("Este asistente te guiará para iniciar sesión en tu cuenta de")
-	fmt.Println("Telegram y generar la cadena de sesión para tu archivo .env.")
+	fmt.Println("Telegram y guardar la sesión que usará sgmount.")
 	fmt.Println()
 
 	// 1. Obtener API ID
@@ -117,14 +134,11 @@ func main() {
 		// Codificar en Base64 estándar
 		strSession := base64.StdEncoding.EncodeToString(sessionData)
 
-		fmt.Println()
-		fmt.Println("----------------------------------------------------------------")
-		fmt.Println("COPIA LA SIGUIENTE LÍNEA EN TU ARCHIVO .env:")
-		fmt.Println("----------------------------------------------------------------")
-		fmt.Printf("TELEGRAM_STRING_SESSION=%s\n", strSession)
-		fmt.Println("----------------------------------------------------------------")
-		fmt.Println("Mantén esta cadena segura, ya que equivale a tus credenciales de acceso.")
-		return nil
+		if opts.print {
+			printSession(os.Stdout, strSession)
+			return nil
+		}
+		return saveSession(os.Stdout, opts, strSession)
 	})
 
 	if err != nil {
