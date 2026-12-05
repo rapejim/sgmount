@@ -36,6 +36,12 @@ func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
 	slog.SetDefault(logger)
 	slog.Info("Iniciando sgmount (Telegram Supergroup FUSE Mount)...", "debug_logs", cfg.DebugLogs)
+	// Los secretos ya están en cfg: se quitan del entorno para que no los
+	// hereden procesos hijos como fusermount (SGM-009).
+	config.ScrubSecretEnv()
+	for _, warning := range cfg.Warnings {
+		slog.Warn("Aviso de configuración", "detalle", warning)
+	}
 
 	// 3. Inicializar Almacén de Metadatos y Caché LRU de Chunks
 	metaStore := cache.NewMetadataStore(cfg.CacheDir)
