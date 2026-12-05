@@ -64,8 +64,11 @@ sgmount/
 │   ├── config/config.go       # Parsing y validación estricta de variables de entorno.
 │   │   └── config_test.go     # Tests unitarios de exclusión de temas y extensiones.
 │   ├── cache/cache.go         # Capa de almacenamiento: MemoryChunkCache (LRU de bloques) y
-│   │   │                      # MetadataStore (árbol temas/archivos con persistencia JSON).
+│   │   │                      # MetadataStore (árbol temas/archivos con persistencia JSON
+│   │   │                      # e índice de nombres visibles saneados y únicos, SGM-012).
 │   │   └── cache_test.go      # Tests de desalojo LRU y serialización/deserialización atómica.
+│   ├── fsname/fsname.go       # Saneado (Sanitize) y desduplicado determinista (Assign) de
+│   │                          # nombres de entrada FUSE elegidos por terceros (SGM-012).
 │   ├── stream/reader.go       # Implementación de io.ReaderAt: mapeo de offsets arbitrarios a chunks
 │   │   │                      # de 1MB, deduplicación de descargas concurrentes y prefetcher.
 │   │   └── reader_test.go     # Tests de solapamiento de límites de chunks, EOF y simulación.
@@ -126,7 +129,14 @@ sgmount/
 - `AllowOther: true` en `fuse.MountOptions` es **obligatorio**. Si no se activa, el usuario `1000:1000` del contenedor de Plex recibirá errores de `Permission Denied` (EACCES) aunque el archivo tenga permisos `0444`.
 - En Linux, para que `AllowOther` funcione, `/etc/fuse.conf` debe contener la directiva `user_allow_other`. Esto está configurado en el `Dockerfile`.
 
-### 4.3. Desmontaje en Caso de Cierre Abrupto
+### 4.3. Nombres de Carpetas y Ficheros (SGM-012)
+- Los títulos de tema (`ForumTopic.Title`) y los nombres de fichero (`DocumentAttributeFilename.FileName`) los elige quien sube el contenido: **nunca se publican tal cual**. Un solo título con `/` hacía fallar con `EIO` el listado completo de la raíz (comprobado con un montaje real), y `.`, `..`, NUL o más de 255 bytes dejaban entradas inaccesibles.
+- `MetadataStore` guarda los originales (en memoria y en `metadata.json`; las exclusiones por nombre de `EXCLUDE_TOPICS` y los logs siguen usando el título original) y, tras cada cambio, reconstruye un **índice de nombres visibles** (`rebuildNamesLocked`) con `internal/fsname`. `Readdir` y `Lookup` solo usan ese índice (`TopicEntries`, `TopicFileEntries`, `RootFileEntries`, `GetTopicByName`, `GetFileByNameInTopic`, `LookupRootFile`), así que siempre ven el mismo nombre. **No se debe usar `Topic.Title` ni `FileItem.FileName` como nombre de entrada FUSE.**
+- Saneado (`fsname.Sanitize`): `/`, NUL, caracteres de control, controles bidireccionales (U+202A–U+202E, U+2066–U+2069, U+200E/F, U+061C) y bytes UTF-8 inválidos pasan a `_`; se recortan los espacios de los extremos; un resultado vacío, `.` o `..` pasa a `topic_<ID>` o `file_<DocumentID>`; se limita a 255 bytes sin cortar UTF-8, conservando la extensión en los ficheros.
+- Desduplicado (`fsname.Assign`): en cada grupo de nombres iguales tras sanear conserva el nombre la entrada más antigua (menor ID de tema, o menor ID de mensaje en ficheros) y el resto recibe un sufijo con su ID estable: `Título (ID de tema)` y `nombre (ID de mensaje).ext` (si aun así choca, se añade un contador). En la raíz del modo `movies` los ficheros no pueden tomar el nombre de una carpeta de tema. El resultado depende solo del contenido del índice, no del orden de llegada: los nombres son estables entre sincronizaciones y reinicios, y un duplicado nuevo no renombra el que ya estaba en Plex.
+- La auditoría comprobó que no hay *path traversal* hacia el host: estos nombres nunca se usan para construir rutas locales.
+
+### 4.4. Desmontaje en Caso de Cierre Abrupto
 - Si el proceso Go muere inesperadamente sin ejecutar `server.Unmount()`, el punto de montaje en el host quedará bloqueado con el error: `Transport endpoint is not connected`.
 - Para recuperarlo manualmente en el host:
   ```bash

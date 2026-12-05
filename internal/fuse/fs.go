@@ -3,10 +3,8 @@ package fuse
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"runtime/debug"
 	"sync"
 	"syscall"
@@ -61,48 +59,43 @@ func NewRootNode(
 var _ = (gofuse.NodeReaddirer)((*RootNode)(nil))
 var _ = (gofuse.NodeLookuper)((*RootNode)(nil))
 
-// Readdir lista todos los temas como carpetas en el directorio raíz.
+// Readdir lista todos los temas como carpetas en el directorio raíz y, en modo
+// movies, también las películas sueltas.
+//
+// Los nombres salen del índice de nombres visibles del MetadataStore: saneados
+// y únicos en el directorio (SGM-012), los mismos que acepta Lookup.
 func (r *RootNode) Readdir(ctx context.Context) (gofuse.DirStream, syscall.Errno) {
+	topics := r.metaStore.TopicEntries()
+	var files []cache.FileEntry
 	if r.movieMode {
-		files := rootFilesWithUniqueNames(r.metaStore.GetFilesAtRoot())
-		slog.Debug("Listado FUSE de la raíz plana", "entries", len(files))
-		entries := make([]fuse.DirEntry, 0, len(files))
-		for _, file := range files {
-			entries = append(entries, fuse.DirEntry{Mode: fuse.S_IFREG, Name: file.FileName, Ino: uint64(file.ID)})
-		}
-		for _, topic := range r.metaStore.GetTopics() {
-			entries = append(entries, fuse.DirEntry{Mode: fuse.S_IFDIR, Name: topic.Title, Ino: uint64(topic.ID + 1000)})
-		}
-		return gofuse.NewListDirStream(entries), 0
+		files = r.metaStore.RootFileEntries()
+		slog.Debug("Listado FUSE de la raíz plana", "entries", len(files)+len(topics))
+	} else {
+		slog.Debug("Listado FUSE de temas", "entries", len(topics))
 	}
-
-	topics := r.metaStore.GetTopics()
-	slog.Debug("Listado FUSE de temas", "entries", len(topics))
-	entries := make([]fuse.DirEntry, 0, len(topics))
-
+	entries := make([]fuse.DirEntry, 0, len(files)+len(topics))
+	for _, file := range files {
+		entries = append(entries, fuse.DirEntry{Mode: fuse.S_IFREG, Name: file.Name, Ino: uint64(file.File.ID)})
+	}
 	for _, t := range topics {
 		entries = append(entries, fuse.DirEntry{
 			Mode: fuse.S_IFDIR,
-			Name: t.Title,
-			Ino:  uint64(t.ID + 1000),
+			Name: t.Name,
+			Ino:  uint64(t.Topic.ID + 1000),
 		})
 	}
 
 	return gofuse.NewListDirStream(entries), 0
 }
 
-// Lookup busca una carpeta correspondiente al nombre de un tema.
+// Lookup busca una carpeta de tema (o, en modo movies, una película suelta)
+// por su nombre visible.
 func (r *RootNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*gofuse.Inode, syscall.Errno) {
 	slog.Debug("Búsqueda FUSE en la raíz", "name", name, "content_type", map[bool]string{true: "movies", false: "shows"}[r.movieMode])
 	if r.movieMode {
-		for _, file := range rootFilesWithUniqueNames(r.metaStore.GetFilesAtRoot()) {
-			if file.FileName == name {
-				slog.Debug("Archivo encontrado en raíz plana", "name", name, "file_id", file.ID)
-				return r.newFileInode(ctx, file, out)
-			}
-		}
-		if _, ok := r.metaStore.GetTopicByName(name); !ok {
-			return nil, syscall.ENOENT
+		if file, ok := r.metaStore.LookupRootFile(name); ok {
+			slog.Debug("Archivo encontrado en raíz plana", "name", name, "file_id", file.ID)
+			return r.newFileInode(ctx, file, out)
 		}
 	}
 
@@ -149,35 +142,6 @@ func (r *RootNode) newFileNode(file *model.FileItem) *FileNode {
 	}
 }
 
-func rootFilesWithUniqueNames(files []*model.FileItem) []*model.FileItem {
-	counts := make(map[string]int, len(files))
-	for _, file := range files {
-		counts[file.FileName]++
-	}
-	result := make([]*model.FileItem, 0, len(files))
-	usedNames := make(map[string]bool, len(files))
-	for _, file := range files {
-		name := file.FileName
-		if counts[name] > 1 || usedNames[name] {
-			extension := filepath.Ext(name)
-			base := name[:len(name)-len(extension)]
-			name = fmt.Sprintf("%s (%d)%s", base, file.MessageID, extension)
-		}
-		for usedNames[name] {
-			name = fmt.Sprintf("%s (%d)%s", name[:len(name)-len(filepath.Ext(name))], file.MessageID, filepath.Ext(name))
-		}
-		usedNames[name] = true
-		if name == file.FileName {
-			result = append(result, file)
-			continue
-		}
-		visibleFile := *file
-		visibleFile.FileName = name
-		result = append(result, &visibleFile)
-	}
-	return result
-}
-
 // TopicNode representa una carpeta de tema de foro en Telegram.
 type TopicNode struct {
 	gofuse.Inode
@@ -193,24 +157,24 @@ type TopicNode struct {
 var _ = (gofuse.NodeReaddirer)((*TopicNode)(nil))
 var _ = (gofuse.NodeLookuper)((*TopicNode)(nil))
 
-// Readdir lista todos los archivos .mkv contenidos en el tema.
+// Readdir lista los archivos del tema con su nombre visible (saneado y único).
 func (tn *TopicNode) Readdir(ctx context.Context) (gofuse.DirStream, syscall.Errno) {
-	files := tn.metaStore.GetFilesForTopic(tn.topic.ID)
+	files := tn.metaStore.TopicFileEntries(tn.topic.ID)
 	slog.Debug("Listado FUSE de archivos del tema", "topic_id", tn.topic.ID, "topic", tn.topic.Title, "entries", len(files))
 	entries := make([]fuse.DirEntry, 0, len(files))
 
 	for _, f := range files {
 		entries = append(entries, fuse.DirEntry{
 			Mode: fuse.S_IFREG,
-			Name: f.FileName,
-			Ino:  uint64(f.ID),
+			Name: f.Name,
+			Ino:  uint64(f.File.ID),
 		})
 	}
 
 	return gofuse.NewListDirStream(entries), 0
 }
 
-// Lookup busca un archivo .mkv por su nombre dentro del tema.
+// Lookup busca un archivo del tema por su nombre visible.
 func (tn *TopicNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*gofuse.Inode, syscall.Errno) {
 	slog.Debug("Búsqueda FUSE de archivo", "topic_id", tn.topic.ID, "topic", tn.topic.Title, "name", name)
 	fileItem, ok := tn.metaStore.GetFileByNameInTopic(tn.topic.ID, name)
