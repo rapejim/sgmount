@@ -27,9 +27,12 @@ type helperIncoming struct {
 }
 
 type helperFileState struct {
-	tag        string
-	locations  map[*Client]*helperLocation
-	messageID  map[*Client]int
+	tag       string
+	locations map[*Client]*helperLocation
+	messageID map[*Client]int
+	// attempted son los bots a los que se intentó enviar la copia, se conozca
+	// o no el ID resultante: la limpieza debe revisarlos todos.
+	attempted  map[*Client]struct{}
 	ready      chan struct{}
 	prepared   bool
 	prepareErr error
@@ -215,7 +218,8 @@ func (c *Client) checkHelperDM(ctx context.Context, bot *Client) error {
 		return fmt.Errorf("Telegram no devolvió el peer de @%s", bot.botUsername)
 	}
 	bot.helperPeer = botPeer
-	if err := c.cleanStaleHelperMessages(ctx, botPeer); err != nil {
+	botUserID, _ := helperPeerUserID(botPeer)
+	if err := c.cleanStaleHelperMessages(ctx, bot); err != nil {
 		slog.Warn("No se pudieron limpiar mensajes antiguos de sgmount en el chat del ayudante", "bot", bot.botUsername, "err", err)
 	}
 	var nonceBytes [12]byte
@@ -224,13 +228,17 @@ func (c *Client) checkHelperDM(ctx context.Context, bot *Client) error {
 	}
 	nonce := hex.EncodeToString(nonceBytes[:])
 	text := "/start " + helperStartPrefix + nonce
+	randomID, err := newRandomID()
+	if err != nil {
+		return err
+	}
 	sent, err := logTelegramRequest("messages.sendMessage.helper_handshake", []any{"bot", bot.botUsername}, func() (tg.UpdatesClass, error) {
-		return c.rawAPI.MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{Peer: botPeer, Message: text, RandomID: time.Now().UnixNano()})
+		return c.rawAPI.MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{Peer: botPeer, Message: text, RandomID: randomID})
 	})
 	if err != nil {
 		return fmt.Errorf("enviar prueba privada: %w", err)
 	}
-	startMessageID := sentMessageID(sent)
+	startMessageID := sentMessageID(sent, botUserID, text, randomID)
 	// Enviar un mensaje puede sacar el diálogo del archivo; volver a archivarlo
 	// enseguida reduce al mínimo el tiempo durante el que aparece en la lista.
 	if archiveErr := c.archiveHelperPeer(ctx, botPeer); archiveErr != nil {
@@ -240,7 +248,7 @@ func (c *Client) checkHelperDM(ctx context.Context, bot *Client) error {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if startMessageID > 0 {
-			if _, deleteErr := c.rawAPI.MessagesDeleteMessages(cleanupCtx, &tg.MessagesDeleteMessagesRequest{Revoke: true, ID: []int{startMessageID}}); deleteErr != nil {
+			if _, deleteErr := c.deleteHelperMessages(cleanupCtx, botPeer, []int{startMessageID}, exactHelperText(text), "prueba /start"); deleteErr != nil {
 				slog.Warn("No se pudo borrar el mensaje de prueba /start del ayudante", "bot", bot.botUsername, "err", deleteErr)
 			}
 		} else {
@@ -264,30 +272,6 @@ func (c *Client) checkHelperDM(ctx context.Context, bot *Client) error {
 			return ctx.Err()
 		}
 	}
-}
-
-func sentMessageID(updates tg.UpdatesClass) int {
-	switch value := updates.(type) {
-	case *tg.UpdateShortSentMessage:
-		return value.ID
-	case *tg.Updates:
-		for _, update := range value.Updates {
-			if msg, ok := update.(*tg.UpdateNewMessage); ok {
-				if sent, ok := msg.Message.(*tg.Message); ok && sent.Out {
-					return sent.ID
-				}
-			}
-		}
-	case *tg.UpdatesCombined:
-		for _, update := range value.Updates {
-			if msg, ok := update.(*tg.UpdateNewMessage); ok {
-				if sent, ok := msg.Message.(*tg.Message); ok && sent.Out {
-					return sent.ID
-				}
-			}
-		}
-	}
-	return 0
 }
 
 func (c *Client) archiveHelperPeer(ctx context.Context, peer tg.InputPeerClass) error {
@@ -315,29 +299,6 @@ func (c *Client) archiveHelperPeer(ctx context.Context, peer tg.InputPeerClass) 
 		return err
 	}
 	return errors.New("Telegram no devolvió el diálogo privado del bot")
-}
-
-func (c *Client) cleanStaleHelperMessages(ctx context.Context, peer tg.InputPeerClass) error {
-	result, err := c.rawAPI.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: peer, Limit: 100})
-	if err != nil {
-		return err
-	}
-	var ids []int
-	for _, item := range messagesFromResult(result) {
-		message, ok := item.(*tg.Message)
-		if !ok || !message.Out {
-			continue
-		}
-		caption := strings.TrimSpace(message.Message)
-		if strings.HasPrefix(caption, helperCaptionPrefix) || strings.HasPrefix(caption, "/start "+helperStartPrefix) {
-			ids = append(ids, message.ID)
-		}
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	_, err = c.rawAPI.MessagesDeleteMessages(ctx, &tg.MessagesDeleteMessagesRequest{Revoke: true, ID: ids})
-	return err
 }
 
 func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem, partIndex, chunkSize int) ([]byte, error) {
@@ -484,14 +445,22 @@ func (c *Client) fetchChunkAt(ctx context.Context, file *model.FileItem, partInd
 	}
 }
 
+// errHelperPrepareCancelled marca una preparación de copias abandonada porque
+// se canceló la lectura que la inició. No se guarda en caché: quien estuviera
+// esperando esa preparación la reintenta con su propio contexto.
+var errHelperPrepareCancelled = errors.New("preparación de copias para ayudantes cancelada")
+
 func (c *Client) prepareHelperCopies(ctx context.Context, file *model.FileItem) (*helperFileState, error) {
 	tag, err := c.helperTag(file)
 	if err != nil {
 		return nil, err
 	}
-	c.helperMu.Lock()
-	state, ok := c.helperFiles[file.ID]
-	if ok {
+	for {
+		c.helperMu.Lock()
+		state, ok := c.helperFiles[file.ID]
+		if !ok {
+			break // se sale con helperMu tomado
+		}
 		if state.prepared {
 			state.lastUsed = time.Now()
 			c.armHelperCleanup(file.ID, state)
@@ -502,16 +471,17 @@ func (c *Client) prepareHelperCopies(ctx context.Context, file *model.FileItem) 
 		c.helperMu.Unlock()
 		select {
 		case <-ready:
+			if errors.Is(state.prepareErr, errHelperPrepareCancelled) && ctx.Err() == nil {
+				continue // otra lectura canceló su preparación: reintentar
+			}
 			return state, state.prepareErr
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
-	state = &helperFileState{tag: tag, locations: make(map[*Client]*helperLocation), messageID: make(map[*Client]int), ready: make(chan struct{}), lastUsed: time.Now()}
+	state := &helperFileState{tag: tag, locations: make(map[*Client]*helperLocation), messageID: make(map[*Client]int), attempted: make(map[*Client]struct{}), ready: make(chan struct{}), lastUsed: time.Now()}
 	c.helperFiles[file.ID] = state
-	c.helperMu.Unlock()
 	waiter := make(chan helperIncoming, len(c.helperBots))
-	c.helperMu.Lock()
 	c.helperWaiters[tag] = waiter
 	c.helperMu.Unlock()
 	var wg sync.WaitGroup
@@ -521,8 +491,19 @@ func (c *Client) prepareHelperCopies(ctx context.Context, file *model.FileItem) 
 		wg.Add(1)
 		go func(bot *Client) {
 			defer wg.Done()
+			botUserID, _ := helperPeerUserID(bot.helperPeer)
+			var randomID int64
 			send := func() (tg.UpdatesClass, error) {
-				return c.rawAPI.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{Peer: bot.helperPeer, Media: &tg.InputMediaDocument{ID: &tg.InputDocument{ID: file.ID, AccessHash: file.AccessHash, FileReference: file.FileReference}}, Message: tag, RandomID: time.Now().UnixNano()})
+				var err error
+				if randomID, err = newRandomID(); err != nil {
+					return nil, err
+				}
+				// Desde aquí puede existir una copia en el chat del bot aunque
+				// el envío falle o se cancele: la limpieza debe revisarlo.
+				c.helperMu.Lock()
+				state.attempted[bot] = struct{}{}
+				c.helperMu.Unlock()
+				return c.rawAPI.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{Peer: bot.helperPeer, Media: &tg.InputMediaDocument{ID: &tg.InputDocument{ID: file.ID, AccessHash: file.AccessHash, FileReference: file.FileReference}}, Message: tag, RandomID: randomID})
 			}
 			sent, err := send()
 			if isFileReferenceExpired(err) {
@@ -536,10 +517,12 @@ func (c *Client) prepareHelperCopies(ctx context.Context, file *model.FileItem) 
 				sendErrors <- fmt.Errorf("@%s: %w", bot.botUsername, err)
 				return
 			}
-			if id := sentMessageID(sent); id > 0 {
+			if id := sentMessageID(sent, botUserID, tag, randomID); id > 0 {
 				c.helperMu.Lock()
 				state.messageID[bot] = id
 				c.helperMu.Unlock()
+			} else {
+				slog.Warn("No se pudo identificar la copia enviada al ayudante; se buscará por su etiqueta al limpiar", "bot", bot.botUsername, "file", file.FileName)
 			}
 			if archiveErr := c.archiveHelperPeer(ctx, bot.helperPeer); archiveErr != nil {
 				slog.Warn("No se pudo mantener archivado el chat privado del ayudante", "bot", bot.botUsername, "err", archiveErr)
@@ -555,6 +538,9 @@ func (c *Client) prepareHelperCopies(ctx context.Context, file *model.FileItem) 
 	timer := time.NewTimer(20 * time.Second)
 	defer timer.Stop()
 	remaining := len(c.helperBots) - failedSends
+	if ctx.Err() != nil {
+		remaining = 0
+	}
 	for remaining > 0 {
 		select {
 		case incoming := <-waiter:
@@ -568,26 +554,38 @@ func (c *Client) prepareHelperCopies(ctx context.Context, file *model.FileItem) 
 		case <-timer.C:
 			remaining = 0
 		case <-ctx.Done():
-			c.helperMu.Lock()
-			delete(c.helperWaiters, tag)
-			state.prepareErr = ctx.Err()
-			state.prepared = true
-			close(state.ready)
-			c.helperMu.Unlock()
-			return state, ctx.Err()
+			remaining = 0
 		}
 	}
 	c.helperMu.Lock()
 	delete(c.helperWaiters, tag)
 	state.prepared = true
-	if len(state.locations) == 0 {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		// Lectura cancelada: no se deja el estado en caché (otras lecturas lo
+		// reintentarán) y se borran ya las copias enviadas.
+		state.prepareErr = fmt.Errorf("%w: %w", errHelperPrepareCancelled, ctxErr)
+	} else if len(state.locations) == 0 {
 		state.prepareErr = errors.New("ningún bot recibió la copia del fichero")
-		delete(c.helperFiles, file.ID)
+	}
+	if state.prepareErr != nil {
+		if c.helperFiles[file.ID] == state {
+			delete(c.helperFiles, file.ID)
+		}
+		known, attempted := snapshotHelperCopies(state)
+		if len(attempted) > 0 {
+			c.startHelperPurge(file.ID, tag, known, attempted, "preparación fallida o cancelada")
+		}
+		close(state.ready)
+		c.helperMu.Unlock()
+		if errors.Is(state.prepareErr, errHelperPrepareCancelled) {
+			return nil, ctx.Err()
+		}
+		return state, state.prepareErr
 	}
 	close(state.ready)
 	c.armHelperCleanup(file.ID, state)
 	c.helperMu.Unlock()
-	return state, state.prepareErr
+	return state, nil
 }
 
 func locationFromHelperMessage(message *tg.Message) (*helperLocation, int, bool) {
@@ -637,26 +635,9 @@ func (c *Client) armHelperCleanup(fileID int64, state *helperFileState) {
 			return
 		}
 		delete(c.helperFiles, fileID)
-		ids := make([]int, 0, len(state.messageID))
-		for _, id := range state.messageID {
-			ids = append(ids, id)
-		}
+		known, attempted := snapshotHelperCopies(state)
+		c.startHelperPurge(fileID, state.tag, known, attempted, "inactividad")
 		c.helperMu.Unlock()
-		if len(ids) > 0 {
-			_, err := c.rawAPI.MessagesDeleteMessages(context.Background(), &tg.MessagesDeleteMessagesRequest{Revoke: true, ID: ids})
-			if err != nil {
-				slog.Warn("No se pudo limpiar copia privada del ayudante", "file_id", fileID, "err", err)
-			} else {
-				slog.Info("Copia privada de ayudantes eliminada por inactividad", "file_id", fileID)
-			}
-		}
-		archiveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		for _, bot := range c.helperBots {
-			if err := c.archiveHelperPeer(archiveCtx, bot.helperPeer); err != nil {
-				slog.Warn("No se pudo mantener archivado el chat del ayudante tras la limpieza", "bot", bot.botUsername, "err", err)
-			}
-		}
 	})
 }
 

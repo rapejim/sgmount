@@ -58,6 +58,7 @@ type Client struct {
 	helperWaiters    map[string]chan helperIncoming
 	helperMu         sync.Mutex
 	helperFiles      map[int64]*helperFileState
+	helperCleanupWG  sync.WaitGroup
 	helperIndex      atomic.Uint64
 	helperSession    []byte
 	helperPeer       tg.InputPeerClass
