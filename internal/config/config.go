@@ -43,7 +43,22 @@ type Config struct {
 	// Topes de espera por FLOOD_WAIT (SGM-015). Ver LoadFromEnv.
 	ReadFloodWaitMax time.Duration
 	SyncFloodWaitMax time.Duration
+
+	// Warnings son avisos de configuración que no impiden arrancar. Se
+	// registran cuando el logger ya está configurado. Nunca contienen secretos.
+	Warnings []string
 }
+
+// Variables con secretos (SGM-009). Cada una admite la variante <NOMBRE>_FILE
+// con la ruta a un fichero que contiene el valor (Docker secrets, Unraid).
+const (
+	EnvStringSession = "TELEGRAM_STRING_SESSION"
+	EnvBotTokens     = "TELEGRAM_BOT_TOKENS"
+	fileSuffix       = "_FILE"
+)
+
+// secretEnvVars son las variables que ScrubSecretEnv elimina del entorno.
+var secretEnvVars = []string{EnvStringSession, EnvBotTokens}
 
 // Valores por defecto de los topes de FLOOD_WAIT. La lectura es interactiva
 // (Plex espera la respuesta), así que su tope es corto; la sincronización corre
@@ -61,7 +76,6 @@ func LoadFromEnv() (*Config, error) {
 		CacheSizeMB:       getEnvAsInt("CACHE_SIZE_MB", 1024),
 		ContentType:       strings.ToLower(getEnvOrDefault("CONTENT_TYPE", "shows")),
 		DebugLogs:         getEnvAsBool("DEBUG_LOGS", false),
-		StringSession:     strings.TrimSpace(os.Getenv("TELEGRAM_STRING_SESSION")),
 		APIHash:           strings.TrimSpace(os.Getenv("TELEGRAM_API_HASH")),
 		ExcludeTopicIDs:   make(map[int]bool),
 		ExcludeTopicNames: make(map[string]bool),
@@ -78,11 +92,21 @@ func LoadFromEnv() (*Config, error) {
 	// Un tope de 0 es válido: la lectura falla en el acto ante cualquier FLOOD_WAIT.
 	cfg.ReadFloodWaitMax = getEnvAsSeconds("READ_FLOOD_WAIT_MAX_SECONDS", DefaultReadFloodWaitMax)
 	cfg.SyncFloodWaitMax = getEnvAsSeconds("SYNC_FLOOD_WAIT_MAX_SECONDS", DefaultSyncFloodWaitMax)
-	for _, token := range strings.Split(os.Getenv("TELEGRAM_BOT_TOKENS"), ",") {
-		if token = strings.TrimSpace(token); token != "" {
-			cfg.BotTokens = append(cfg.BotTokens, token)
-		}
+
+	// Secretos: la sesión da control total de la cuenta de Telegram y los
+	// tokens, de cada bot. Se prefieren desde fichero (SGM-009).
+	session, warning, err := loadSecret(EnvStringSession)
+	if err != nil {
+		return nil, err
 	}
+	cfg.StringSession = session
+	cfg.addWarning(warning)
+	tokens, warning, err := loadSecret(EnvBotTokens)
+	if err != nil {
+		return nil, err
+	}
+	cfg.addWarning(warning)
+	cfg.BotTokens = splitTokens(tokens)
 
 	// 1. Validar API_ID
 	apiIDStr := os.Getenv("TELEGRAM_API_ID")
@@ -113,7 +137,7 @@ func LoadFromEnv() (*Config, error) {
 
 	// La indexación completa del grupo requiere una sesión de usuario.
 	if cfg.StringSession == "" {
-		return nil, errors.New("variable de entorno requerida faltante: TELEGRAM_STRING_SESSION (obligatoria para indexar Telegram)")
+		return nil, errors.New("sesión de usuario requerida faltante: define TELEGRAM_STRING_SESSION_FILE (recomendado) o TELEGRAM_STRING_SESSION; es obligatoria para indexar Telegram")
 	}
 
 	// 5. Intervalo de Polling
@@ -165,6 +189,75 @@ func LoadFromEnv() (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// HelperConfig devuelve la configuración de un bot ayudante: una copia con
+// solo su propio token y sin la sesión del Userbot, que los bots no usan y no
+// deben poder filtrar (SGM-009). Los mapas de filtros se comparten porque son
+// de solo lectura tras LoadFromEnv.
+func (c *Config) HelperConfig(token string) *Config {
+	helper := *c
+	helper.StringSession = ""
+	helper.BotTokens = []string{token}
+	helper.Warnings = nil
+	return &helper
+}
+
+// ScrubSecretEnv elimina del entorno del proceso las variables con secretos,
+// una vez leídas por LoadFromEnv, para que no las hereden los procesos hijos
+// (p. ej. fusermount). No las borra de /proc/<pid>/environ ni de docker
+// inspect, que reflejan el entorno inicial: para eso hay que usar *_FILE.
+func ScrubSecretEnv() {
+	for _, name := range secretEnvVars {
+		_ = os.Unsetenv(name)
+	}
+}
+
+func (c *Config) addWarning(warning string) {
+	if warning != "" {
+		c.Warnings = append(c.Warnings, warning)
+	}
+}
+
+// loadSecret lee el secreto name desde el fichero indicado en name_FILE o,
+// si esa variable no está definida, desde la variable name. Si están las dos
+// gana el fichero y se devuelve un aviso. Si solo está la variable, también se
+// avisa de que conviene usar el fichero. Ni los errores ni los avisos incluyen
+// el valor del secreto.
+func loadSecret(name string) (value, warning string, err error) {
+	fileVar := name + fileSuffix
+	envValue := strings.TrimSpace(os.Getenv(name))
+	path := strings.TrimSpace(os.Getenv(fileVar))
+	if path == "" {
+		if envValue != "" {
+			warning = fmt.Sprintf("%s se lee de una variable de entorno, visible con docker inspect y en /proc; se recomienda usar %s con un fichero de permisos 0600", name, fileVar)
+		}
+		return envValue, warning, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		// El error de os incluye la ruta, nunca el contenido.
+		return "", "", fmt.Errorf("no se pudo leer %s: %w", fileVar, err)
+	}
+	value = strings.TrimSpace(string(data))
+	if value == "" {
+		return "", "", fmt.Errorf("%s apunta a un fichero vacío: %s", fileVar, path)
+	}
+	if envValue != "" {
+		warning = fmt.Sprintf("%s y %s están definidas; se usa el fichero y se ignora la variable de entorno. Elimina %s de la configuración del contenedor", fileVar, name, name)
+	}
+	return value, warning, nil
+}
+
+// splitTokens separa tokens por comas o saltos de línea.
+func splitTokens(raw string) []string {
+	var tokens []string
+	for _, token := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == '\n' || r == '\r' }) {
+		if token = strings.TrimSpace(token); token != "" {
+			tokens = append(tokens, token)
+		}
+	}
+	return tokens
 }
 
 // IsTopicExcluded comprueba si un tema debe ser omitido según su ID o su nombre.
