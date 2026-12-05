@@ -10,8 +10,18 @@ services:
       dockerfile: Dockerfile
     container_name: sgmount
     restart: unless-stopped
+    # .env solo con configuración no secreta. La sesión y los tokens van como
+    # secrets (ficheros con permisos 0600), no como variables de entorno, para
+    # que no aparezcan en docker inspect ni en /proc (SGM-009).
     env_file:
       - .env
+    environment:
+      - TELEGRAM_STRING_SESSION_FILE=/run/secrets/telegram_session
+      # Descomenta si usas bots ayudantes (y el secret de abajo):
+      # - TELEGRAM_BOT_TOKENS_FILE=/run/secrets/telegram_bot_tokens
+    secrets:
+      - telegram_session
+      # - telegram_bot_tokens
     cap_add:
       - SYS_ADMIN
     devices:
@@ -51,3 +61,13 @@ services:
           propagation: rslave
     depends_on:
       - sgmount
+
+# ============================================================================
+# Secretos: ficheros del host montados en /run/secrets/<nombre> (solo lectura).
+# Créalos con permisos 0600 (ver "Seguridad de la sesión" en el README).
+# ============================================================================
+secrets:
+  telegram_session:
+    file: ./secrets/telegram_session
+  # telegram_bot_tokens:
+  #   file: ./secrets/telegram_bot_tokens

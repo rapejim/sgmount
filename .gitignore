@@ -8,6 +8,8 @@
 
 # Entorno y credenciales
 .env
+/secrets/
+telegram_session
 *.session
 *.session-journal
 
