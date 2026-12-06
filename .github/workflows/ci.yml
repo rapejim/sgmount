@@ -129,8 +129,9 @@ jobs:
 
   notify:
     needs: [ci, publish]
-    # Notificar solo pushes; always() permite avisar también si CI/publicación fallan.
-    if: ${{ always() && github.event_name == 'push' }}
+    # Notifica pushes y pull requests; always() permite avisar también si
+    # CI/publicación fallan.
+    if: ${{ always() }}
     runs-on: ubuntu-latest
 
     # Este job no necesita permisos de escritura ni ejecuta acciones de terceros.
@@ -148,6 +149,16 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           CI_RESULT: ${{ needs.ci.result }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
+          # Datos del PR (vacíos en pushes). El título y la rama los controla
+          # quien abre el PR: se pasan solo por entorno, nunca interpolados
+          # en el script.
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR_HEAD_REF: ${{ github.head_ref }}
+          PR_BASE_REF: ${{ github.base_ref }}
         shell: bash
         run: |
           set -euo pipefail
@@ -184,15 +195,35 @@ jobs:
 
           DATE="$(date +'%Y-%m-%d %H:%M:%S')"
 
-          MESSAGE=$(printf '🎯 *%s*\n\n%s *%s*\n\n🌿 *Rama:* `%s`\n🔧 *Workflow:* `%s`\n📅 *Fecha:* `%s`\n\n🔗 [Ver detalles](https://github.com/%s/actions/runs/%s)' \
+          # Escapa los caracteres especiales del Markdown de Telegram (_ * ` [)
+          # en texto libre; dentro de `código` se sustituye la comilla invertida.
+          md_escape() { sed -e 's/[_*`[]/\\&/g' <<< "$1"; }
+          md_code() { tr '`' "'" <<< "$1"; }
+
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            BRANCH_LINE="🌿 *Rama:* \`$(md_code "${PR_HEAD_REF}")\` → \`$(md_code "${PR_BASE_REF}")\`"
+            PR_LINES="🔀 *PR #${PR_NUMBER}:* $(md_escape "${PR_TITLE}")"
+            # PR desde un fork: se indica el repositorio de origen.
+            if [[ -n "${PR_HEAD_REPO}" && "${PR_HEAD_REPO}" != "${REPOSITORY}" ]]; then
+              PR_LINES+=$'\n'"🍴 *Desde:* \`$(md_code "${PR_HEAD_REPO}")\`"
+            fi
+            PR_LINES+=$'\n'
+            LINKS="🔗 [Ver PR](${PR_URL}) · [Ver ejecución](https://github.com/${REPOSITORY}/actions/runs/${RUN_ID})"
+          else
+            BRANCH_LINE="🌿 *Rama:* \`$(md_code "${BRANCH}")\`"
+            PR_LINES=""
+            LINKS="🔗 [Ver detalles](https://github.com/${REPOSITORY}/actions/runs/${RUN_ID})"
+          fi
+
+          MESSAGE=$(printf '🎯 *%s*\n\n%s *%s*\n\n%s%s\n🔧 *Workflow:* `%s`\n📅 *Fecha:* `%s`\n\n%s' \
             "${REPOSITORY}" \
             "${STATUS_ICON}" \
             "${STATUS_TEXT}" \
-            "${BRANCH}" \
+            "${PR_LINES}" \
+            "${BRANCH_LINE}" \
             "${WORKFLOW}" \
             "${DATE}" \
-            "${REPOSITORY}" \
-            "${RUN_ID}")
+            "${LINKS}")
 
           # La URL con el token se pasa a curl por stdin para evitar exponerlo
           # como argumento del proceso. El cuerpo se codifica como formulario.
