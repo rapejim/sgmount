@@ -4,7 +4,9 @@
 
 # --- Etapa 1: Compilación ---
 # La versión de Go debe coincidir con la directiva toolchain de go.mod (SGM-005).
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS builder
+# Imágenes base fijadas por digest del índice multi-arch (SGM-003); Dependabot
+# propone las actualizaciones de etiqueta y digest.
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -33,7 +35,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
     go build -mod=readonly -trimpath -ldflags="-s -w" -o /bin/auth ./cmd/auth
 
 # --- Etapa 2: Imagen Final Ligera ---
-FROM alpine:3.23
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 
 # Instalar fuse3, certificados SSL y zona horaria
 RUN apk add --no-cache fuse3 ca-certificates tzdata && \
