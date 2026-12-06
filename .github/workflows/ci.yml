@@ -27,11 +27,20 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # Debe mostrar la versión de la directiva toolchain de go.mod.
+      - name: Go version
+        run: go version
+
       - name: Build
         run: make build
 
       - name: Test
         run: make test
+
+      # Falla si hay vulnerabilidades conocidas alcanzables en el código, sus
+      # dependencias o la biblioteca estándar del toolchain (SGM-005).
+      - name: Vulnerability check (govulncheck)
+        run: make vuln
   publish:
     needs: ci
     # Cada repositorio publica únicamente en sus propios registries.
