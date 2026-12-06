@@ -14,18 +14,23 @@ WORKDIR /app
 # Instalar dependencias necesarias de compilación
 RUN apk add --no-cache git ca-certificates
 
-# Copiar el código fuente completo
+# Dependencias primero (capa cacheable): se descargan exactamente las versiones
+# de go.mod/go.sum y se verifican sus sumas. Nunca se ejecuta go mod tidy en el
+# build (SGM-006): podría cambiar las dependencias respecto a lo revisado en el
+# repositorio. Que go.mod/go.sum estén ordenados lo comprueba la CI (make tidy-check).
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
+
+# Código fuente (.dockerignore excluye secretos, .env y ficheros locales)
 COPY . .
 
-# Resolver dependencias y verificar sumas de comprobación
-RUN go mod tidy && go mod download
-
-# Compilar binarios estáticos para la arquitectura objetivo
+# Compilar binarios estáticos para la arquitectura objetivo. -mod=readonly hace
+# fallar el build si go.mod/go.sum no cubren el código, en lugar de modificarlos.
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
-    go build -ldflags="-s -w" -o /bin/sgmount ./cmd/sgmount
+    go build -mod=readonly -trimpath -ldflags="-s -w" -o /bin/sgmount ./cmd/sgmount
 
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
-    go build -ldflags="-s -w" -o /bin/auth ./cmd/auth
+    go build -mod=readonly -trimpath -ldflags="-s -w" -o /bin/auth ./cmd/auth
 
 # --- Etapa 2: Imagen Final Ligera ---
 FROM alpine:3.23
