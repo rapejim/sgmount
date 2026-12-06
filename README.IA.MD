@@ -76,9 +76,9 @@ sgmount/
 │   │                          # resolución de peer, escaneo de temas y descarga upload.getFile.
 │   └── fuse/fs.go             # Adaptador FUSE con go-fuse/v2: RootNode (carpetas de temas),
 │                              # TopicNode (ficheros .mkv), FileNode y FileHandle (ReadAt).
-├── Dockerfile                 # Multi-stage build (golang:1.22-alpine -> alpine:3.20 con fuse3).
+├── Dockerfile                 # Multi-stage build (golang:1.27.4-alpine -> alpine:3.23 con fuse3).
 ├── docker-compose.yml         # Despliegue listo para producción con sgmount + Plex.
-└── Makefile                   # Tareas estándar: build, test, auth, docker-build, up, down.
+└── Makefile                   # Tareas estándar: build, test, vuln, auth, docker-build, up, down.
 ```
 
 ---
@@ -200,6 +200,12 @@ Para compartir un sistema de archivos FUSE entre múltiples contenedores Docker 
        bind:
          propagation: rslave
    ```
+
+### 6.1. Versión de Go y vulnerabilidades (SGM-005)
+- El binario es estático e **incluye la biblioteca estándar del toolchain que lo compila**: un parche de Go atrasado deja vulnerabilidades alcanzables aunque las dependencias estén al día (con Go 1.26.0, `govulncheck` encontraba 22 alcanzables en `crypto/x509`, `crypto/tls` y `net/http`, todas corregidas en 1.26.11).
+- La versión exacta se fija en dos sitios que **deben coincidir**: la directiva `toolchain` de `go.mod` (que usan la CI con `setup-go` y los builds locales con `GOTOOLCHAIN=auto`) y la imagen `golang:<versión>-alpine` del `Dockerfile`. La directiva `go` marca la versión mínima del lenguaje.
+- `make vuln` ejecuta `govulncheck` (versión fijada en el `Makefile`) con el mismo toolchain que elige `go.mod`; la CI lo ejecuta tras los tests y falla si hay vulnerabilidades alcanzables. Cuando falle por la biblioteca estándar, sube el parche de Go en `go.mod` y en el `Dockerfile` a la vez; si es por un módulo, actualízalo con `go get`.
+- Dependabot (`.github/dependabot.yml`) propone cada semana, contra `develop`, un PR agrupado por ecosistema: módulos Go, imágenes Docker y GitHub Actions.
 
 ---
 
