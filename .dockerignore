@@ -3,6 +3,14 @@
 .gitignore
 .dockerignore
 .env
+.env.*
+!.env.example
+# Secretos (SGM-009): nunca deben entrar en el contexto de build
+**/secrets
+**/telegram_session
+**/.telegram_session-*
+**/*.session
+**/*.session-journal
 cache/
 bin/
 *.md
