@@ -13,7 +13,7 @@
 
 ## Decisiones Técnicas Confirmadas
 
-1. **Lenguaje:** **Go (Golang 1.22+)**
+1. **Lenguaje:** **Go (Golang 1.27+)**
    - Binario estático compilado con FUSE (`hanwen/go-fuse/v2`).
    - Cliente MTProto nativo en Go: `github.com/gotd/td`.
    - Imágenes Docker ultraligeras y seguras (~25-35 MB) multi-arquitectura (`amd64` y `arm64`).

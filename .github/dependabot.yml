@@ -1,0 +1,33 @@
+# Actualizaciones automáticas de dependencias (SGM-005). Cada ecosistema abre
+# como mucho un PR agrupado por semana contra develop.
+#
+# Al actualizar la imagen golang del Dockerfile, actualiza también la directiva
+# toolchain de go.mod a la misma versión (y al revés): deben coincidir.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    groups:
+      go-modules:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    groups:
+      docker-images:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
