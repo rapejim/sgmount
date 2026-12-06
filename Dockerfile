@@ -20,18 +20,29 @@ RUN apk add --no-cache git ca-certificates
 # de go.mod/go.sum y se verifican sus sumas. Nunca se ejecuta go mod tidy en el
 # build (SGM-006): podría cambiar las dependencias respecto a lo revisado en el
 # repositorio. Que go.mod/go.sum estén ordenados lo comprueba la CI (make tidy-check).
+#
+# Caché de módulos y de compilación de Go en cache mounts de BuildKit: no
+# forman parte de ninguna capa de la imagen y no cambian los binarios (Go
+# produce la misma salida con o sin caché). go mod verify comprueba contra
+# go.sum los módulos que ya estuvieran en la caché. En la CI su contenido se
+# conserva entre ejecuciones con la caché de GitHub Actions.
 COPY go.mod go.sum ./
-RUN go mod download && go mod verify
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download && go mod verify
 
 # Código fuente (.dockerignore excluye secretos, .env y ficheros locales)
 COPY . .
 
 # Compilar binarios estáticos para la arquitectura objetivo. -mod=readonly hace
 # fallar el build si go.mod/go.sum no cubren el código, en lugar de modificarlos.
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
     go build -mod=readonly -trimpath -ldflags="-s -w" -o /bin/sgmount ./cmd/sgmount
 
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
     go build -mod=readonly -trimpath -ldflags="-s -w" -o /bin/auth ./cmd/auth
 
 # --- Etapa 2: Imagen Final Ligera ---
