@@ -3,7 +3,8 @@
 # ==============================================================================
 
 # --- Etapa 1: Compilación ---
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+# La versión de Go debe coincidir con la directiva toolchain de go.mod (SGM-005).
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS builder
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -27,7 +28,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
     go build -ldflags="-s -w" -o /bin/auth ./cmd/auth
 
 # --- Etapa 2: Imagen Final Ligera ---
-FROM alpine:3.20
+FROM alpine:3.23
 
 # Instalar fuse3, certificados SSL y zona horaria
 RUN apk add --no-cache fuse3 ca-certificates tzdata && \
