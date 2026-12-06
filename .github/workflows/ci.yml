@@ -82,6 +82,14 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # Compilar gotd/td (paquete tg) en frío necesita ~5,4 GiB por
+          # plataforma; amd64 y arm64 en paralelo llegan a ~11 GiB y agotan el
+          # runner de repos privados (7 GB), que se apaga a mitad del build.
+          # Un solo paso de BuildKit a la vez serializa las plataformas.
+          buildkitd-config-inline: |
+            [worker.oci]
+              max-parallelism = 1
 
       - name: Log in to Docker Hub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
