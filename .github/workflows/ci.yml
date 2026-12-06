@@ -152,6 +152,14 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Los runs lanzados por Dependabot (y los de forks) no reciben los
+          # secrets de Actions: sin token la URL queda en /bot/sendMessage y
+          # Telegram responde 404. En ese caso se omite el aviso sin fallar.
+          if [[ -z "${TELEGRAM_TOKEN}" || -z "${TELEGRAM_TO}" ]]; then
+            echo "::notice::Secrets de Telegram no disponibles en este run (actor: ${GITHUB_ACTOR}); se omite la notificación."
+            exit 0
+          fi
+
           # Resultados posibles de un job: success, failure, cancelled, skipped.
           # "skipped" en publish es normal (rama sin publicación) y no es un fallo.
           if [[ "${CI_RESULT}" == "cancelled" ]]; then
