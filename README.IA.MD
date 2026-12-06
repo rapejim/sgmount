@@ -58,7 +58,7 @@ sgmount/
 │   │                          # conexión inicial, cold-start scan, montaje FUSE,
 │   │                          # loop de polling y graceful shutdown (SIGINT/SIGTERM).
 │   └── auth/main.go           # CLI interactivo: flujo de login MTProto (phone + SMS/app + 2FA)
-│                              # para exportar TELEGRAM_STRING_SESSION en Base64.
+│                              # y guardar la sesión de usuario en un fichero 0600 (SGM-009).
 ├── internal/
 │   ├── model/model.go         # Entidades del dominio: Topic, FileItem y ubicaciones de archivos.
 │   ├── config/config.go       # Parsing y validación estricta de variables de entorno.
@@ -86,8 +86,10 @@ sgmount/
 ## 3. Principios Críticos de Telegram MTProto y Manejo de API
 
 ### 3.1. Autenticación y Precedencia
-1. **Sesión requerida:** `TELEGRAM_STRING_SESSION` es obligatoria para indexar el supergrupo y obtener metadatos.
-2. **Bots ayudantes opcionales:** `TELEGRAM_BOT_TOKENS` es una lista separada por comas. Los bots solo reciben copias privadas bajo demanda para descargar chunks.
+1. **Sesión requerida:** la sesión de usuario es obligatoria para indexar el supergrupo y obtener metadatos. Se lee de `TELEGRAM_STRING_SESSION_FILE` (recomendado) o de `TELEGRAM_STRING_SESSION`.
+2. **Bots ayudantes opcionales:** tokens en `TELEGRAM_BOT_TOKENS_FILE` (comas o uno por línea) o en `TELEGRAM_BOT_TOKENS` (comas). Los bots solo reciben copias privadas bajo demanda para descargar chunks.
+   - **Secretos (SGM-009):** la sesión da control total de la cuenta. `config.loadSecret` lee `<VAR>_FILE` y, si no está, `<VAR>`; con las dos gana el fichero y se añade un aviso a `Config.Warnings` (que `main` registra al tener logger). Ni errores ni avisos incluyen el valor. Tras cargar, `main` llama a `config.ScrubSecretEnv` para que los procesos hijos (fusermount) no hereden los secretos; esto no los quita de `/proc/<pid>/environ` ni de `docker inspect`. Los ayudantes se crean con `Config.HelperConfig(token)`: copia sin `StringSession` y con solo su token. **Nunca registres `Config` completo ni copies la configuración del Userbot a un ayudante.**
+   - **`cmd/auth`:** guarda la sesión en `-o` / `TELEGRAM_STRING_SESSION_FILE` / `./telegram_session` con permisos `0600` (temporal + rename; sin `-force` no sobrescribe) y valida el destino antes del login. `-print` solo se acepta si stdout es una terminal (`isTerminal`).
 3. **Límite de tamaño:**
    - User Session normal: **Máximo 2 GB**.
    - User Session Premium: **Hasta 4 GB** por archivo.

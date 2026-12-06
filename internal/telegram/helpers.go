@@ -47,6 +47,14 @@ type helperLocation struct {
 	fileReference []byte
 }
 
+// newHelperClient crea el cliente de un bot ayudante. Recibe una configuración
+// reducida (config.HelperConfig): solo su token y sin la sesión del Userbot.
+func (c *Client) newHelperClient(token string) *Client {
+	bot := NewClient(c.cfg.HelperConfig(token))
+	bot.isHelper = true
+	return bot
+}
+
 // startHelpers tests the private user-to-bot path with a real incoming update.
 // Failure is non-fatal: all reads continue to use the user session.
 func (c *Client) startHelpers(ctx context.Context) {
@@ -60,10 +68,7 @@ func (c *Client) startHelpers(ctx context.Context) {
 	}
 	results := make(chan helperResult, len(c.cfg.BotTokens))
 	for _, token := range c.cfg.BotTokens {
-		botCfg := *c.cfg
-		botCfg.BotTokens = []string{token}
-		bot := NewClient(&botCfg)
-		bot.isHelper = true
+		bot := c.newHelperClient(token)
 		bot.chunkSemaphore = make(chan struct{}, 1)
 		botCtx, cancel := context.WithCancel(ctx)
 		bot.helperCancel = cancel
