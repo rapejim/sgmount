@@ -158,7 +158,7 @@ La plantilla de Community Applications está en [`unraid/sgmount.xml`](unraid/sg
 https://raw.githubusercontent.com/rapejim/sgmount/main/unraid/sgmount.xml
 ```
 
-La plantilla usa `rapejim/sgmount:latest` desde Docker Hub, habilita FUSE (`/dev/fuse`, `SYS_ADMIN` y `apparmor:unconfined`) y enlaza el Host Path elegido a `/mnt/telegram` con propagación `rshared`. El Host Path inicial es `/mnt/user/telegram`; puedes cambiarlo al instalar. La caché persistente se guarda inicialmente en `/mnt/user/appdata/sgmount/cache`.
+La plantilla usa `rapejim/sgmount:latest` desde Docker Hub (la última release; ver [Versiones e imágenes publicadas](#versiones-e-imágenes-publicadas) para fijar una versión o un digest), habilita FUSE (`/dev/fuse`, `SYS_ADMIN` y `apparmor:unconfined`) y enlaza el Host Path elegido a `/mnt/telegram` con propagación `rshared`. El Host Path inicial es `/mnt/user/telegram`; puedes cambiarlo al instalar. La caché persistente se guarda inicialmente en `/mnt/user/appdata/sgmount/cache`.
 
 Los campos `PUID` y `PGID` determinan el propietario y grupo que FUSE reporta para los archivos y carpetas montados. La plantilla propone `99` (`nobody`) y `100` (`users`), valores habituales en Unraid; cámbialos si tus aplicaciones usan otros IDs. El proceso permanece como root dentro del contenedor para poder crear el montaje FUSE.
 
@@ -269,7 +269,48 @@ Los títulos de los temas y los nombres de los ficheros se publican **saneados**
 
 ## Integración Continua y Publicación Automática (GitHub Actions)
 
-El proyecto incluye el workflow [docker-publish.yml](file:///.github/workflows/docker-publish.yml) que compila y publica automáticamente imágenes multi-arquitectura (`linux/amd64` y `linux/arm64`) en **Docker Hub** y **GitHub Container Registry (ghcr.io)** con cada push o tag de versión, enviando una notificación a Telegram al finalizar.
+El workflow [`ci.yml`](.github/workflows/ci.yml) ejecuta en cada push y pull request la comprobación de módulos, el build, los tests y `govulncheck`. Si pasan, publica imágenes multi-arquitectura (`linux/amd64` y `linux/arm64`) en **Docker Hub** y **GitHub Container Registry (ghcr.io)** y envía una notificación a Telegram. Ninguna imagen se publica sin que la CI haya pasado.
+
+### Versiones e imágenes publicadas
+
+| Origen | Etiquetas de imagen |
+|---|---|
+| Tag de release `vX.Y.Z` | `X.Y.Z`, `X.Y`, `X` (no en `0.x`) y `latest` |
+| Push a `develop` | `develop` |
+| Push a `feature/*` | nombre de la rama normalizado (p. ej. `feature-nueva-cosa`) |
+
+`main` solo recibe código estable y no publica por sí misma: `latest` cambia únicamente al crear una release. Las versiones siguen [SemVer](https://semver.org/lang/es/): *patch* (`0.9.1`) para correcciones y *minor* (`0.10.0`) para cambios sustanciales.
+
+Para producción se recomienda fijar una versión, o mejor un digest, en lugar de `latest`:
+
+```yaml
+image: rapejim/sgmount:0.9.0
+# o, inmutable:
+image: rapejim/sgmount@sha256:<digest>
+```
+
+En Unraid, edita el campo *Repository* del contenedor (p. ej. `rapejim/sgmount:0.9.0`). El digest de una versión se obtiene con `docker buildx imagetools inspect rapejim/sgmount:0.9.0`.
+
+**Crear una release:** con el código ya en `main`, crea y sube el tag (`git tag v0.9.0 <commit de main> && git push origin v0.9.0`). Por seguridad, la publicación solo se hace si el tag tiene el formato `vX.Y.Z` exacto, lo ha subido el dueño del repositorio y apunta a un commit que está en `main`; si no, la CI se ejecuta pero no publica.
+
+### Verificar la imagen (firma, procedencia y SBOM)
+
+Cada imagen publicada va firmada con [cosign](https://docs.sigstore.dev/) en modo *keyless*: la firma la emite el propio workflow de GitHub mediante OIDC y queda registrada en el registro público de transparencia de Sigstore, así que una imagen subida con credenciales robadas de Docker Hub no pasaría la verificación. Para comprobarla:
+
+```bash
+cosign verify rapejim/sgmount:0.9.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/rapejim/sgmount/\.github/workflows/ci\.yml@refs/(tags/v[0-9]+\.[0-9]+\.[0-9]+|heads/develop|heads/feature/.+)$'
+```
+
+Para aceptar solo releases, usa `@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$` como final de la expresión.
+
+Las imágenes llevan además atestaciones de **procedencia** (commit, workflow, `Dockerfile` e imágenes base con las que se construyó) y **SBOM** (lista de paquetes de Alpine y módulos de Go que contiene), consultables con:
+
+```bash
+docker buildx imagetools inspect rapejim/sgmount:0.9.0 --format '{{ json .Provenance }}'
+docker buildx imagetools inspect rapejim/sgmount:0.9.0 --format '{{ json .SBOM }}'
+```
 
 ### Secretos a configurar en el repositorio de GitHub:
 - `DOCKER_USERNAME`: Usuario de Docker Hub.

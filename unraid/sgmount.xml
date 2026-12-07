@@ -9,7 +9,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/rapejim/sgmount</Support>
   <Project>https://github.com/rapejim/sgmount</Project>
-  <Overview>Montaje FUSE de archivos multimedia de un supergrupo de Telegram. Requiere API ID, API Hash, sesión de usuario (recomendado en un fichero de la carpeta de secretos) y el ID del chat. El destino del montaje y la caché se configuran mediante rutas de host persistentes.</Overview>
+  <Overview>Montaje FUSE de archivos multimedia de un supergrupo de Telegram. Requiere API ID, API Hash, sesión de usuario (recomendado en un fichero de la carpeta de secretos) y el ID del chat. El destino del montaje y la caché se configuran mediante rutas de host persistentes. latest es siempre la última release; para fijar una versión, cambia Repository a rapejim/sgmount:X.Y.Z (o a un digest @sha256:...).</Overview>
   <Category>Tools: Other</Category>
   <WebUI/>
   <ExtraParams>--cap-add SYS_ADMIN --device /dev/fuse:/dev/fuse --security-opt apparmor:unconfined</ExtraParams>
