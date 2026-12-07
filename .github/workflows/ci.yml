@@ -5,6 +5,9 @@ on:
   push:
     branches:
       - '**'
+    # Releases: vX.Y.Z publica la versión y latest (SGM-004).
+    tags:
+      - 'v*.*.*'
 
 permissions:
   contents: read
@@ -55,19 +58,28 @@ jobs:
   publish:
     needs: ci
     # Cada repositorio publica únicamente en sus propios registries.
-    # Los eventos pull_request nunca publican imágenes.
+    # Los eventos pull_request nunca publican imágenes, y main tampoco: solo
+    # recibe código estable y se publica al crear un tag de release (SGM-004).
+    # Un tag solo publica si lo sube el dueño del repo; además se comprueba
+    # abajo que el commit esté en main (sustituye a una regla de tags, que no
+    # está disponible en repos privados del plan gratuito).
     if: >-
       github.event_name == 'push' &&
       (
-        github.ref == 'refs/heads/main' ||
         github.ref == 'refs/heads/develop' ||
-        startsWith(github.ref, 'refs/heads/feature/')
+        startsWith(github.ref, 'refs/heads/feature/') ||
+        (
+          startsWith(github.ref, 'refs/tags/v') &&
+          github.actor == github.repository_owner
+        )
       )
     runs-on: ubuntu-latest
 
     permissions:
       contents: read
       packages: write
+      # Token OIDC para la firma keyless con cosign (solo este job).
+      id-token: write
 
     steps:
       - name: Checkout repository
@@ -76,6 +88,30 @@ jobs:
           # El token de GITHUB_TOKEN no se guarda en .git/config: ningún paso
           # posterior lo necesita y así no queda al alcance de otras acciones (SGM-003).
           persist-credentials: false
+
+      # Una release solo se publica si el tag es vX.Y.Z exacto y apunta a un
+      # commit que ya está en main (merge-base vía API: el checkout no guarda
+      # credenciales para hacer fetch).
+      - name: Check release tag
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::El tag ${TAG} no tiene el formato vX.Y.Z; no se publica."
+            exit 1
+          fi
+          status=$(gh api "repos/${REPOSITORY}/compare/main...${SHA}" --jq .status)
+          if [[ "${status}" != "identical" && "${status}" != "behind" ]]; then
+            echo "::error::El commit ${SHA} del tag ${TAG} no está en main (compare: ${status}); no se publica."
+            exit 1
+          fi
+          echo "Tag ${TAG} válido y contenido en main."
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -104,8 +140,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # latest solo para main; develop solo para develop;
-      # el resto de ramas usa el nombre normalizado por metadata-action.
+      # Tags de release vX.Y.Z: X.Y.Z, X.Y, X (no con 0.x, que es desarrollo
+      # inicial) y latest. develop publica develop; feature/* su nombre
+      # normalizado. latest solo cambia al crear una release.
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -113,10 +150,15 @@ jobs:
           images: |
             ${{ env.IMAGE_NAME }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          flavor: |
+            latest=false
           tags: |
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=raw,value=develop,enable=${{ github.ref == 'refs/heads/develop' }}
-            type=ref,event=branch,enable=${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/develop' }}
+            type=ref,event=branch,enable=${{ startsWith(github.ref, 'refs/heads/feature/') }}
 
       # Caché de Go del build Docker (módulos y compilación). Sin ella cada
       # publicación compila gotd/td desde cero (~95 s por plataforma).
@@ -151,6 +193,7 @@ jobs:
           utility-image: ghcr.io/containerd/busybox:1.36@sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c
 
       - name: Build and push Docker image
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -162,6 +205,35 @@ jobs:
           # Un fallo de la caché no debe impedir publicar.
           cache-from: type=gha,scope=docker-publish
           cache-to: type=gha,scope=docker-publish,mode=max,ignore-error=true
+          # Atestaciones adjuntas a la imagen (SGM-004): procedencia completa
+          # (commit, workflow, Dockerfile, imágenes base) y SBOM (paquetes y
+          # módulos que contiene). El generador del SBOM se fija por digest:
+          # por defecto BuildKit usaría una etiqueta móvil.
+          provenance: mode=max
+          attests: type=sbom,generator=docker/buildkit-syft-scanner:1.9.0@sha256:e930c2697be77cb7271d316ecfa78768b5eac73de3b16018ed38eb0ea0b5a7cb
+
+      # Firma keyless (Sigstore): el certificado identifica este workflow y la
+      # ref, y la firma queda en el registro público de transparencia (Rekor).
+      # Se firma el digest del índice multi-arch en ambos registries.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+
+      - name: Sign images
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGES: |
+            ${{ env.IMAGE_NAME }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          while read -r image; do
+            [[ -z "${image}" ]] && continue
+            echo "Firmando ${image}@${DIGEST}"
+            cosign sign --yes "${image}@${DIGEST}"
+          done <<< "${IMAGES}"
 
   notify:
     needs: [ci, publish]
@@ -181,6 +253,7 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           REPOSITORY: ${{ github.repository }}
           BRANCH: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
           WORKFLOW: ${{ github.workflow }}
           RUN_ID: ${{ github.run_id }}
           CI_RESULT: ${{ needs.ci.result }}
@@ -243,7 +316,11 @@ jobs:
             HEAD_LINES+=$'\n'
             LINKS="🔗 [Ver PR](${PR_URL}) · [Ver ejecución](https://github.com/${REPOSITORY}/actions/runs/${RUN_ID})"
           else
-            BRANCH_LINE="🌿 *Rama:* \`$(md_code "${BRANCH}")\`"
+            if [[ "${REF_TYPE}" == "tag" ]]; then
+              BRANCH_LINE="🏷️ *Release:* \`$(md_code "${BRANCH}")\`"
+            else
+              BRANCH_LINE="🌿 *Rama:* \`$(md_code "${BRANCH}")\`"
+            fi
             # Solo la primera línea del mensaje del commit.
             COMMIT_TITLE="${COMMIT_MESSAGE%%$'\n'*}"
             HEAD_LINES="📝 *Commit:* \`${COMMIT_SHA:0:7}\`"
