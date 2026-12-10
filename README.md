@@ -80,7 +80,11 @@ version: '3.8'
 
 services:
   sgmount:
-    build: .
+    build:
+      context: .
+      args:                 # usuario sin privilegios del proceso (SGM-007)
+        SGMOUNT_UID: "99"
+        SGMOUNT_GID: "100"
     container_name: sgmount
     restart: unless-stopped
     env_file: .env          # solo configuración no secreta
@@ -90,12 +94,19 @@ services:
     secrets:
       - telegram_session
       # - telegram_bot_tokens
+    cap_drop:
+      - ALL
     cap_add:
       - SYS_ADMIN
     devices:
       - /dev/fuse:/dev/fuse
     security_opt:
       - apparmor:unconfined
+    read_only: true
+    tmpfs:
+      - /tmp
+    pids_limit: 512
+    mem_limit: 1536m        # por encima de CACHE_SIZE_MB (caché en RAM)
     volumes:
       # Propagación bidireccional rshared obligatoria para FUSE
       - type: bind
@@ -135,12 +146,12 @@ secrets:
 
 ### Pasos para iniciar:
 
-1. **Crear el directorio en el host:**
+1. **Crear los directorios en el host**, propiedad del usuario del contenedor (`SGMOUNT_UID:SGMOUNT_GID`, por defecto `99:100`; el host no necesita tener ese usuario):
    ```bash
-   sudo mkdir -p /mnt/media/telegram
-   sudo chown -R 1000:1000 /mnt/media/telegram
+   sudo mkdir -p /mnt/media/telegram ./cache ./secrets
+   sudo chown -R 99:100 /mnt/media/telegram ./cache ./secrets
    ```
-2. **Guardar la sesión como secret** en `./secrets/telegram_session` con permisos `0600` (ver [Generación de la sesión](#generación-de-la-sesión-de-usuario); si ya la tienes en el `.env`, sigue [Migrar desde la variable de entorno](#migrar-desde-la-variable-de-entorno)).
+2. **Guardar la sesión como secret** en `./secrets/telegram_session` con permisos `0600` y propiedad `99:100` (ver [Generación de la sesión](#generación-de-la-sesión-de-usuario); si ya la tienes en el `.env`, sigue [Migrar desde la variable de entorno](#migrar-desde-la-variable-de-entorno)).
 3. **Iniciar los contenedores:**
    ```bash
    docker compose up -d
@@ -158,9 +169,9 @@ La plantilla de Community Applications está en [`unraid/sgmount.xml`](unraid/sg
 https://raw.githubusercontent.com/rapejim/sgmount/main/unraid/sgmount.xml
 ```
 
-La plantilla usa `rapejim/sgmount:latest` desde Docker Hub (la última release; ver [Versiones e imágenes publicadas](#versiones-e-imágenes-publicadas) para fijar una versión o un digest), habilita FUSE (`/dev/fuse`, `SYS_ADMIN` y `apparmor:unconfined`) y enlaza el Host Path elegido a `/mnt/telegram` con propagación `rshared`. El Host Path inicial es `/mnt/user/telegram`; puedes cambiarlo al instalar. La caché persistente se guarda inicialmente en `/mnt/user/appdata/sgmount/cache`.
+La plantilla usa `rapejim/sgmount:latest` desde Docker Hub (la última release; ver [Versiones e imágenes publicadas](#versiones-e-imágenes-publicadas) para fijar una versión o un digest), habilita FUSE (`/dev/fuse`, `SYS_ADMIN` y `apparmor:unconfined`) y enlaza el Host Path elegido a `/mnt/telegram` en lectura/escritura con propagación `rshared`. El Host Path inicial es `/mnt/user/telegram`; puedes cambiarlo al instalar. La caché persistente se guarda inicialmente en `/mnt/user/appdata/sgmount/cache`.
 
-Los campos `PUID` y `PGID` determinan el propietario y grupo que FUSE reporta para los archivos y carpetas montados. La plantilla propone `99` (`nobody`) y `100` (`users`), valores habituales en Unraid; cámbialos si tus aplicaciones usan otros IDs. El proceso permanece como root dentro del contenedor para poder crear el montaje FUSE.
+Los campos `PUID` y `PGID` determinan el propietario y grupo que FUSE reporta para los archivos y carpetas montados. La plantilla propone `99` (`nobody`) y `100` (`users`), valores habituales en Unraid; cámbialos si tus aplicaciones usan otros IDs. El proceso **no** corre como root: usa el usuario sin privilegios `99:100` de la imagen (ver [Seguridad del contenedor](#seguridad-del-contenedor)), así que la carpeta de montaje, la de caché y la de secretos del host deben pertenecer a `99:100`.
 
 Rellena `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` y `TELEGRAM_CHAT_ID` antes de iniciar el contenedor. Para la sesión de usuario, la plantilla monta en solo lectura la carpeta de secretos (`/mnt/user/appdata/sgmount/secrets` → `/secrets`): guarda en ella la sesión en un fichero `telegram_session` con permisos `0600` y pon `/secrets/telegram_session` en *Telegram user session file* (`TELEGRAM_STRING_SESSION_FILE`), dejando vacío *Telegram user session*. Pegar la sesión directamente en *Telegram user session* sigue funcionando, pero es menos seguro (ver [Seguridad de la sesión](#seguridad-de-la-sesión)). Los tokens de bots pueden ir igual en `/secrets/telegram_bot_tokens` con *Helper bot tokens file*. Los bots ayudantes son opcionales. El montaje FUSE aparecerá en la ruta de host indicada y puede compartirse con otros contenedores que monten esa misma ruta con propagación de entrada adecuada.
 
@@ -178,11 +189,12 @@ La sesión de usuario es obligatoria para indexar el supergrupo. Si la cuenta ti
    mkdir -p secrets
    go run ./cmd/auth -o secrets/telegram_session   # o: make auth (guarda en ./telegram_session)
 
-   # Con docker (la carpeta de secretos montada en /secrets):
+   # Con docker (la carpeta de secretos montada en /secrets). La imagen corre
+   # como 99:100, así que la carpeta debe ser suya: sudo chown 99:100 secrets
    docker run -it --rm --env-file .env -v "$(pwd)/secrets:/secrets" \
      --entrypoint /usr/local/bin/auth rapejim/sgmount -o /secrets/telegram_session
 
-   # En Unraid, desde la consola del servidor:
+   # En Unraid, desde la consola del servidor (carpeta propiedad de 99:100):
    docker run -it --rm -e TELEGRAM_API_ID=... -e TELEGRAM_API_HASH=... \
      -v /mnt/user/appdata/sgmount/secrets:/secrets \
      --entrypoint /usr/local/bin/auth rapejim/sgmount -o /secrets/telegram_session
@@ -194,12 +206,52 @@ Si necesitas ver la cadena (por ejemplo, para pegarla en otro sistema), usa `-pr
 
 ---
 
+## Seguridad del contenedor
+
+sgmount necesita montar un sistema FUSE y compartirlo con el host, lo que exige `/dev/fuse`, la capacidad `SYS_ADMIN` y desactivar AppArmor para el contenedor. Para reducir lo que podría hacer un atacante que comprometiera el proceso (SGM-007):
+
+- **El proceso no es root ni tiene capacidades.** Corre como el usuario `99:100` de la imagen (configurable al compilar con `SGMOUNT_UID`/`SGMOUNT_GID`). El montaje lo hace `fusermount3`, un programa setuid del paquete `fuse3` que solo sabe montar y desmontar FUSE; es el único que aprovecha `SYS_ADMIN`.
+- **`cap_drop: ALL` + `cap_add: SYS_ADMIN`**: ninguna otra capacidad.
+- **Sistema de ficheros de solo lectura** (`read_only`, con `/tmp` en memoria): sgmount solo escribe en `/cache`.
+- **Límites** de procesos (`pids_limit: 512`) y de memoria (`mem_limit: 1536m`). La caché de chunks vive en RAM (`CACHE_SIZE_MB`): si la subes, sube también el límite. sgmount fija `GOMEMLIMIT` al 80 % del límite del contenedor (salvo que definas `GOMEMLIMIT`), para que Go libere memoria antes de que el kernel lo mate por falta de memoria.
+
+**Lo que no se puede endurecer más, y por qué:**
+
+- **`no-new-privileges`**: anula el setuid de `fusermount3`, así que un proceso no root no podría montar. Montar como root y bajar de privilegios después sí funcionaría con esa opción, pero entonces el proceso no puede desmontar al parar y deja el montaje colgado en el host ("Transport endpoint is not connected"). Se prefiere el proceso sin privilegios.
+- **AppArmor**: el perfil por defecto de Docker prohíbe `mount`. Un perfil propio que solo permitiera FUSE habría que instalarlo en cada host, y Unraid no usa AppArmor; por eso se mantiene `apparmor:unconfined`.
+- **Riesgo residual de `SYS_ADMIN`**: sigue en el conjunto de capacidades del contenedor (lo necesita `fusermount3`). Un atacante que además lograra escalar a root dentro del contenedor tendría una vía más amplia de escape. El proceso en sí no la tiene.
+
+### Migrar una instalación existente (antes corría como root)
+
+Las carpetas y ficheros que el contenedor usa en el host deben pertenecer a `99:100` (o al `SGMOUNT_UID:SGMOUNT_GID` que elijas). Antes de actualizar, con el contenedor parado:
+
+```bash
+# Unraid (rutas por defecto de la plantilla)
+chown -R 99:100 /mnt/user/telegram /mnt/user/appdata/sgmount
+chmod 600 /mnt/user/appdata/sgmount/secrets/*
+
+# Docker Compose (rutas de docker-compose.yml)
+sudo chown -R 99:100 /mnt/media/telegram ./cache ./secrets
+chmod 600 ./secrets/*
+```
+
+En Unraid, además, edita el contenedor (las plantillas ya instaladas no se actualizan solas):
+
+1. En la ruta *Telegram mount path* (`/mnt/telegram`), cambia *Access Mode* a **Read/Write - Shared**. Antes era *Read Only - Shared*, que como root funcionaba, pero `fusermount3` exige permiso de escritura en el punto de montaje y sin él no monta.
+2. Sustituye *Extra Parameters* por el de la plantilla actual:
+
+```text
+--cap-drop ALL --cap-add SYS_ADMIN --device /dev/fuse:/dev/fuse --security-opt apparmor:unconfined --read-only --tmpfs /tmp --pids-limit 512 --memory 1536m
+```
+
+Si falta algún permiso, sgmount no arranca y el log indica la carpeta o el fichero y la orden `chown` exacta. `/dev/fuse` en el host debe tener permisos `crw-rw-rw-` (lo habitual).
+
 ## Seguridad de la sesión
 
 La sesión de usuario **equivale a tener la cuenta de Telegram abierta**: quien la obtenga puede leer y enviar mensajes, unirse a chats o cambiar ajustes como si fuera tú, sin código ni 2FA. Los tokens de bots dan control total de cada bot.
 
 - **Usa una cuenta de Telegram dedicada** para sgmount, que solo esté en el supergrupo que se monta. Si la sesión se filtra, el daño queda limitado a esa cuenta. Si usas tu cuenta personal, una fuga expone todos tus chats.
-- **Guárdala en un fichero, no en una variable de entorno.** Las variables son visibles con `docker inspect`, en `/proc/<pid>/environ` y en las pantallas de configuración del contenedor. Usa `TELEGRAM_STRING_SESSION_FILE` (y `TELEGRAM_BOT_TOKENS_FILE`) con un fichero `0600` propiedad de root, montado en solo lectura (secrets de Docker Compose o la carpeta de secretos de Unraid). sgmount quita los secretos de su entorno al arrancar para que no los hereden procesos hijos, pero no puede borrarlos de `docker inspect`: eso solo lo evita el fichero.
+- **Guárdala en un fichero, no en una variable de entorno.** Las variables son visibles con `docker inspect`, en `/proc/<pid>/environ` y en las pantallas de configuración del contenedor. Usa `TELEGRAM_STRING_SESSION_FILE` (y `TELEGRAM_BOT_TOKENS_FILE`) con un fichero `0600` propiedad del usuario del contenedor (`99:100` por defecto), montado en solo lectura (secrets de Docker Compose o la carpeta de secretos de Unraid). sgmount quita los secretos de su entorno al arrancar para que no los hereden procesos hijos, pero no puede borrarlos de `docker inspect`: eso solo lo evita el fichero.
 - **No la pegues en chats, issues ni capturas**, y no la incluyas en copias de seguridad sin cifrar. `/secrets/` y `telegram_session` están en `.gitignore`.
 - **Los bots ayudantes no reciben la sesión** del Userbot: cada uno solo conoce su propio token.
 

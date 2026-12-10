@@ -17,6 +17,7 @@ import (
 	"github.com/rapejim/sgmount/internal/config"
 	fusefs "github.com/rapejim/sgmount/internal/fuse"
 	"github.com/rapejim/sgmount/internal/model"
+	"github.com/rapejim/sgmount/internal/runtimeenv"
 	"github.com/rapejim/sgmount/internal/telegram"
 )
 
@@ -41,6 +42,23 @@ func main() {
 	config.ScrubSecretEnv()
 	for _, warning := range cfg.Warnings {
 		slog.Warn("Aviso de configuración", "detalle", warning)
+	}
+	// Límite blando de memoria de Go alineado con el del contenedor (SGM-007).
+	if soft := runtimeenv.ApplyMemoryLimit(); soft > 0 {
+		slog.Info("Límite de memoria de Go ajustado al del contenedor", "gomemlimit_mib", soft>>20)
+	}
+
+	// El contenedor no corre como root (SGM-007): sin permiso de escritura en
+	// estas carpetas, fusermount no puede montar y la caché no se guarda.
+	// Mejor fallar al arrancar con la orden chown que hay que ejecutar.
+	for _, dir := range []struct{ what, path string }{
+		{"caché", cfg.CacheDir},
+		{"montaje", cfg.MountPath},
+	} {
+		if err := runtimeenv.CheckWritableDir(dir.what, dir.path); err != nil {
+			slog.Error("Permisos insuficientes", "err", err)
+			os.Exit(1)
+		}
 	}
 
 	// 3. Inicializar Almacén de Metadatos y Caché LRU de Chunks
