@@ -9,13 +9,13 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/rapejim/sgmount</Support>
   <Project>https://github.com/rapejim/sgmount</Project>
-  <Overview>Montaje FUSE de archivos multimedia de un supergrupo de Telegram. Requiere API ID, API Hash, sesión de usuario (recomendado en un fichero de la carpeta de secretos) y el ID del chat. El destino del montaje y la caché se configuran mediante rutas de host persistentes. latest es siempre la última release; para fijar una versión, cambia Repository a rapejim/sgmount:X.Y.Z (o a un digest @sha256:...).</Overview>
+  <Overview>Montaje FUSE de archivos multimedia de un supergrupo de Telegram. Requiere API ID, API Hash, sesión de usuario (recomendado en un fichero de la carpeta de secretos) y el ID del chat. El destino del montaje y la caché se configuran mediante rutas de host persistentes. El contenedor corre como el usuario sin privilegios 99:100: la carpeta de montaje, la de caché y los ficheros de secretos del host deben pertenecer a 99:100 (chown -R 99:100). Si subes CACHE_SIZE_MB, sube también --memory en Extra Parameters. latest es siempre la última release; para fijar una versión, cambia Repository a rapejim/sgmount:X.Y.Z (o a un digest @sha256:...).</Overview>
   <Category>Tools: Other</Category>
   <WebUI/>
-  <ExtraParams>--cap-add SYS_ADMIN --device /dev/fuse:/dev/fuse --security-opt apparmor:unconfined</ExtraParams>
+  <ExtraParams>--cap-drop ALL --cap-add SYS_ADMIN --device /dev/fuse:/dev/fuse --security-opt apparmor:unconfined --read-only --tmpfs /tmp --pids-limit 512 --memory 1536m</ExtraParams>
   <PostArgs/>
   <CPUset/>
-  <Config Name="Telegram mount path" Target="/mnt/telegram" Default="/mnt/user/telegram" Mode="ro,shared" Description="Ruta del host donde sgmount crea el sistema FUSE. Selecciona el directorio correspondiente en tu host y conserva la propagación rshared." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/telegram</Config>
+  <Config Name="Telegram mount path" Target="/mnt/telegram" Default="/mnt/user/telegram" Mode="rw,shared" Description="Ruta del host donde sgmount crea el sistema FUSE. Debe ser Read/Write - Shared y pertenecer a 99:100: el proceso no es root y fusermount3 exige permiso de escritura en el punto de montaje. Selecciona el directorio correspondiente en tu host y conserva la propagación rshared." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/telegram</Config>
   <Config Name="Metadata cache" Target="/cache" Default="/mnt/user/appdata/sgmount/cache" Mode="rw" Description="Directorio persistente para metadatos y progreso de sincronización." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/sgmount/cache</Config>
   <Config Name="Telegram API ID" Target="TELEGRAM_API_ID" Default="" Mode="" Description="API ID obtenido en my.telegram.org." Type="Variable" Display="always" Required="true" Mask="false"></Config>
   <Config Name="Telegram API Hash" Target="TELEGRAM_API_HASH" Default="" Mode="" Description="API Hash obtenido en my.telegram.org." Type="Variable" Display="always" Required="true" Mask="true"></Config>

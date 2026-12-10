@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -237,6 +238,12 @@ func loadSecret(name string) (value, warning string, err error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		// El error de os incluye la ruta, nunca el contenido.
+		if errors.Is(err, fs.ErrPermission) {
+			// El contenedor no corre como root (SGM-007): el fichero (0600)
+			// debe pertenecer al UID/GID del proceso.
+			uid, gid := os.Getuid(), os.Getgid()
+			return "", "", fmt.Errorf("no se pudo leer %s: %w (el proceso corre como uid=%d gid=%d; en el host, ejecuta: chown %d:%d sobre el fichero y mantén permisos 0600)", fileVar, err, uid, gid, uid, gid)
+		}
 		return "", "", fmt.Errorf("no se pudo leer %s: %w", fileVar, err)
 	}
 	value = strings.TrimSpace(string(data))

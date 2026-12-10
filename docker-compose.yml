@@ -8,6 +8,13 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      # Usuario sin privilegios con el que corre sgmount (SGM-007). Por
+      # defecto 99:100; puedes usar el tuyo (p. ej. 1000:1000). Las carpetas
+      # de montaje y caché y los ficheros de secrets del host deben
+      # pertenecer a este UID:GID (chown).
+      args:
+        SGMOUNT_UID: "99"
+        SGMOUNT_GID: "100"
     container_name: sgmount
     restart: unless-stopped
     # .env solo con configuración no secreta. La sesión y los tokens van como
@@ -22,12 +29,26 @@ services:
     secrets:
       - telegram_session
       # - telegram_bot_tokens
+    # Endurecimiento (SGM-007). El proceso no es root y no tiene capacidades;
+    # SYS_ADMIN solo lo aprovecha fusermount3 (setuid) para montar FUSE.
+    # no-new-privileges no se usa: anularía el setuid de fusermount3 y el
+    # montaje fallaría. apparmor:unconfined es necesario porque el perfil por
+    # defecto de Docker prohíbe mount.
+    cap_drop:
+      - ALL
     cap_add:
       - SYS_ADMIN
     devices:
       - /dev/fuse:/dev/fuse
     security_opt:
       - apparmor:unconfined
+    read_only: true
+    tmpfs:
+      - /tmp
+    pids_limit: 512
+    # La caché de chunks vive en RAM (CACHE_SIZE_MB, 1024 por defecto): deja
+    # margen por encima. sgmount ajusta GOMEMLIMIT al 80 % de este límite.
+    mem_limit: 1536m
     volumes:
       # Montaje del sistema de archivos con propagación rshared hacia el host
       - type: bind
