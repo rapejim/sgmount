@@ -76,7 +76,7 @@ sgmount/
 │   │                          # resolución de peer, escaneo de temas y descarga upload.getFile.
 │   └── fuse/fs.go             # Adaptador FUSE con go-fuse/v2: RootNode (carpetas de temas),
 │                              # TopicNode (ficheros .mkv), FileNode y FileHandle (ReadAt).
-├── Dockerfile                 # Multi-stage build (golang:1.27.4-alpine -> alpine:3.23 con fuse3).
+├── Dockerfile                 # Multi-stage build (golang:1.27.5-alpine -> alpine:3.23 con fuse3).
 ├── docker-compose.yml         # Despliegue listo para producción con sgmount + Plex.
 └── Makefile                   # Tareas estándar: build, test, vuln, auth, docker-build, up, down.
 ```
