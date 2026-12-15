@@ -113,6 +113,23 @@ jobs:
           fi
           echo "Tag ${TAG} válido y contenido en main."
 
+      # El build multi-arch y la extracción de la caché de Go (que copia la
+      # caché varias veces: capa de BuildKit, imagen cargada en Docker y
+      # directorio de trabajo) agotaron el disco del runner (~14 GB libres)
+      # tras actualizar dependencias. Se borran SDKs preinstalados que este
+      # job no usa (Android, .NET, Haskell, CodeQL, Swift), en paralelo.
+      - name: Free disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h /
+          for dir in /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+                     /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift; do
+            sudo rm -rf "${dir}" &
+          done
+          wait
+          df -h /
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
@@ -166,6 +183,11 @@ jobs:
       # GitHub aísla la caché por rama, así que un PR (fork o Dependabot) no
       # puede escribir en la que usan develop y main. Se guarda fuera del
       # workspace para que no entre en el contexto de build (context: .).
+      # Sin restore-keys a propósito: restaurar la caché de otro go.sum y
+      # guardarla ampliada la hacía crecer en cada cambio de dependencias
+      # (321 MB -> 505 MB comprimidos en un solo run) hasta agotar el disco.
+      # Al cambiar go.sum o el Dockerfile se compila una vez en frío y se
+      # guarda una caché con solo lo que usa el build actual.
       - name: Cache Go build for Docker
         id: go-docker-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -174,7 +196,6 @@ jobs:
             ${{ runner.temp }}/go-mod-cache
             ${{ runner.temp }}/go-build-cache
           key: docker-go-${{ hashFiles('go.sum', 'Dockerfile') }}
-          restore-keys: docker-go-
 
       # Vuelca la caché restaurada en los cache mounts de BuildKit y, al final
       # del job, la extrae para que actions/cache la guarde. Si hubo acierto
@@ -191,6 +212,18 @@ jobs:
           scratch-dir: ${{ runner.temp }}/buildkit-cache-dance
           skip-extraction: ${{ steps.go-docker-cache.outputs.cache-hit }}
           utility-image: ghcr.io/containerd/busybox:1.36@sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c
+
+      # Tras inyectarla, la copia restaurada ya está en BuildKit. La acción no
+      # puede borrarla (los ficheros de /go/pkg/mod son de solo lectura) y
+      # ocuparía disco durante el build; la extracción la vuelve a crear.
+      - name: Remove injected Go cache copy
+        shell: bash
+        env:
+          CACHE_DIRS: ${{ runner.temp }}/go-mod-cache ${{ runner.temp }}/go-build-cache
+        run: |
+          # shellcheck disable=SC2086
+          sudo rm -rf ${CACHE_DIRS}
+          df -h /
 
       - name: Build and push Docker image
         id: build

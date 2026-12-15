@@ -6,7 +6,7 @@
 # La versión de Go debe coincidir con la directiva toolchain de go.mod (SGM-005).
 # Imágenes base fijadas por digest del índice multi-arch (SGM-003); Dependabot
 # propone las actualizaciones de etiqueta y digest.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -46,14 +46,36 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go build -mod=readonly -trimpath -ldflags="-s -w" -o /bin/auth ./cmd/auth
 
 # --- Etapa 2: Imagen Final Ligera ---
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
-# Instalar fuse3, certificados SSL y zona horaria
+# Usuario sin privilegios con el que corre sgmount (SGM-007). Por defecto
+# 99:100 (nobody:users de Unraid). Con docker compose, que compila la imagen,
+# se puede elegir otro con los build args SGMOUNT_UID y SGMOUNT_GID.
+ARG SGMOUNT_UID=99
+ARG SGMOUNT_GID=100
+
+# fuse3 aporta fusermount3, el único componente con privilegios: es setuid root
+# y solo sabe montar y desmontar FUSE. sgmount lo usa para montar sin ser root.
+# user_allow_other permite a un usuario no root montar con allow_other (Plex).
+# El setuid se fija y se comprueba explícitamente: sin él no se podría montar.
 RUN apk add --no-cache fuse3 ca-certificates tzdata && \
-    sed -i 's/#user_allow_other/user_allow_other/' /etc/fuse.conf || echo "user_allow_other" >> /etc/fuse.conf
+    (grep -q '^#user_allow_other' /etc/fuse.conf && sed -i 's/^#user_allow_other/user_allow_other/' /etc/fuse.conf || echo "user_allow_other" >> /etc/fuse.conf) && \
+    grep -q '^user_allow_other' /etc/fuse.conf && \
+    chmod 4755 /usr/bin/fusermount3 && test -u /usr/bin/fusermount3
 
-# Crear directorios para montaje y caché
-RUN mkdir -p /mnt/telegram /cache
+# fusermount3 exige que el UID exista en /etc/passwd. Se reutilizan el grupo y
+# el usuario si ya existen (el GID 100 es "users" en Alpine). UID 0 no se admite.
+RUN test "${SGMOUNT_UID}" != 0 && \
+    group=$(getent group "${SGMOUNT_GID}" | cut -d: -f1) && \
+    if [ -z "${group}" ]; then group=sgmount && addgroup -g "${SGMOUNT_GID}" "${group}"; fi && \
+    if ! getent passwd "${SGMOUNT_UID}" >/dev/null; then \
+        adduser -D -H -h /nonexistent -s /sbin/nologin -u "${SGMOUNT_UID}" -G "${group}" sgmount; \
+    fi
+
+# Directorios de montaje y caché, propiedad del usuario del proceso. Si se
+# montan carpetas del host encima, esas carpetas deben ser suyas (chown).
+RUN mkdir -p /mnt/telegram /cache && \
+    chown "${SGMOUNT_UID}:${SGMOUNT_GID}" /mnt/telegram /cache
 
 # Copiar los ejecutables desde la etapa de compilación
 COPY --from=builder /bin/sgmount /usr/local/bin/sgmount
@@ -70,5 +92,7 @@ ENV MOUNT_PATH=/mnt/telegram \
     PREFETCH_CHUNKS=8
 
 VOLUME ["/mnt/telegram", "/cache"]
+
+USER ${SGMOUNT_UID}:${SGMOUNT_GID}
 
 ENTRYPOINT ["/usr/local/bin/sgmount"]
