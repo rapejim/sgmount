@@ -91,6 +91,11 @@ ENV MOUNT_PATH=/mnt/telegram \
     CHUNK_SIZE_KB=1024 \
     PREFETCH_CHUNKS=8
 
+# Sano si MOUNT_PATH es un montaje de sgmount y responde (SGM-021). Si el
+# proceso se cuelga, el stat no vuelve y Docker lo marca unhealthy.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD ["/usr/local/bin/sgmount", "healthcheck"]
+
 VOLUME ["/mnt/telegram", "/cache"]
 
 USER ${SGMOUNT_UID}:${SGMOUNT_GID}
