@@ -22,6 +22,15 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(healthcheck())
+	}
+	// Como PID 1 del contenedor, sgmount se lanza a sí mismo como proceso hijo
+	// y vigila que el montaje no quede colgado si el hijo cae (SGM-021).
+	if code, supervised := superviseIfInit(); supervised {
+		os.Exit(code)
+	}
+
 	// 1. Cargar Configuración desde Entorno
 	cfg, err := config.LoadFromEnv()
 	if err != nil {
@@ -46,6 +55,13 @@ func main() {
 	// Límite blando de memoria de Go alineado con el del contenedor (SGM-007).
 	if soft := runtimeenv.ApplyMemoryLimit(); soft > 0 {
 		slog.Info("Límite de memoria de Go ajustado al del contenedor", "gomemlimit_mib", soft>>20)
+	}
+
+	// Un montaje colgado de una ejecución anterior (caída, kill -9) haría
+	// fallar el arranque con "transport endpoint is not connected" (SGM-021).
+	if _, err := fusefs.RecoverStale(cfg.MountPath); err != nil {
+		slog.Error("No se pudo recuperar el punto de montaje colgado", "mount_path", cfg.MountPath, "err", err)
+		os.Exit(1)
 	}
 
 	// El contenedor no corre como root (SGM-007): sin permiso de escritura en
@@ -99,7 +115,7 @@ func main() {
 	}
 	defer func() {
 		slog.Info("Desmontando FUSE...")
-		_ = server.Unmount()
+		fusefs.Unmount(server, cfg.MountPath)
 	}()
 
 	// 4. Inicializar Cliente Telegram MTProto

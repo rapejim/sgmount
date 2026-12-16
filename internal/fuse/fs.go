@@ -3,6 +3,7 @@ package fuse
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"runtime/debug"
@@ -312,7 +313,9 @@ func Mount(
 	fileUID uint32,
 	fileGID uint32,
 ) (*fuse.Server, error) {
-	_ = os.MkdirAll(mountPoint, 0755)
+	if err := os.MkdirAll(mountPoint, 0755); err != nil {
+		return nil, fmt.Errorf("no se pudo crear el punto de montaje %s: %w", mountPoint, err)
+	}
 
 	sec := time.Second
 	opts := &gofuse.Options{
