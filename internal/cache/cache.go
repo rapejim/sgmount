@@ -139,7 +139,7 @@ type MetadataStore struct {
 // NewMetadataStore inicializa el almacén de metadatos.
 func NewMetadataStore(cacheDir string) *MetadataStore {
 	if cacheDir != "" {
-		_ = os.MkdirAll(cacheDir, 0755)
+		prepareCacheDir(cacheDir)
 	}
 	return &MetadataStore{
 		cacheDir:     cacheDir,
@@ -558,13 +558,16 @@ type SearchCheckpoint struct {
 	Files      map[string][]*model.FileItem `json:"files_by_extension"`
 }
 
-const searchCheckpointName = "search_progress.json"
+const (
+	searchCheckpointName = "search_progress.json"
+	metadataFileName     = "metadata.json"
+)
 
 func (s *MetadataStore) LoadSearchCheckpoint() (*SearchCheckpoint, error) {
 	if s.cacheDir == "" {
 		return nil, nil
 	}
-	b, err := os.ReadFile(filepath.Join(s.cacheDir, searchCheckpointName))
+	b, err := readCacheFile(filepath.Join(s.cacheDir, searchCheckpointName))
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -586,11 +589,7 @@ func (s *MetadataStore) SaveSearchCheckpoint(cp *SearchCheckpoint) error {
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(s.cacheDir, searchCheckpointName)
-	if err := os.WriteFile(path+".tmp", b, 0644); err != nil {
-		return err
-	}
-	return os.Rename(path+".tmp", path)
+	return writeFileAtomic(filepath.Join(s.cacheDir, searchCheckpointName), b)
 }
 
 func (s *MetadataStore) ClearSearchCheckpoint() error {
@@ -630,13 +629,10 @@ func (s *MetadataStore) SaveToDisk() error {
 		return fmt.Errorf("error serializando metadatos: %w", err)
 	}
 
-	filePath := filepath.Join(s.cacheDir, "metadata.json")
-	tmpPath := filePath + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
+	if err := writeFileAtomic(filepath.Join(s.cacheDir, metadataFileName), data); err != nil {
 		return fmt.Errorf("error escribiendo snapshot de metadatos: %w", err)
 	}
-
-	return os.Rename(tmpPath, filePath)
+	return nil
 }
 
 // LoadFromDisk carga los metadatos guardados previamente si existen.
@@ -645,8 +641,7 @@ func (s *MetadataStore) LoadFromDisk() error {
 		return nil
 	}
 
-	filePath := filepath.Join(s.cacheDir, "metadata.json")
-	data, err := os.ReadFile(filePath)
+	data, err := readCacheFile(filepath.Join(s.cacheDir, metadataFileName))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
