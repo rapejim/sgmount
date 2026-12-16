@@ -47,7 +47,7 @@ nano .env
 | :--- | :--- | :--- |
 | `MOUNT_PATH` | `/mnt/telegram` | Ruta interna donde se monta el sistema de archivos FUSE. |
 | `CACHE_DIR` | `/cache` | Ruta para guardar `metadata.json`, el progreso temporal de sincronización (`search_progress.json`) y caché temporal. |
-| `CACHE_SIZE_MB` | `1024` | Tamaño máximo en MB de la caché de chunks en memoria. |
+| `CACHE_SIZE_MB` | `1024` | Tamaño máximo en MB de la caché de chunks en memoria (64–65536). |
 | `CONTENT_TYPE` | `shows` | `shows` organiza los archivos en carpetas por tema. `movies` deja las películas sueltas en la raíz y agrupa las partes identificadas por `ptX` o `partX` antes de la extensión en una carpeta con el nombre de su tema. |
 | `PUID` | `0` | Propietario de archivos y carpetas del montaje: **el usuario con el que corre Plex** (en Unraid suele ser `99`). Ver [Quién puede leer el montaje](#quién-puede-leer-el-montaje). |
 | `PGID` | `0` | Grupo de archivos y carpetas del montaje: el grupo de Plex (en Unraid suele ser `100`). |
@@ -60,16 +60,18 @@ nano .env
 | `TELEGRAM_STRING_SESSION` | *Alternativa* | Sesión de usuario en una variable de entorno. Funciona, pero es visible con `docker inspect` y se registra un aviso recomendando el fichero. |
 | `TELEGRAM_BOT_TOKENS_FILE` | *Opcional* | Ruta a un fichero con los tokens de bots ayudantes, separados por comas o uno por línea. Tiene precedencia sobre `TELEGRAM_BOT_TOKENS`. |
 | `TELEGRAM_BOT_TOKENS` | *Opcional* | Tokens de bots ayudantes separados por comas (alternativa menos segura al fichero). El Userbot les envía copias privadas para repartir descargas de chunks. |
-| `BOT_HELPER_IDLE_TIMEOUT_MINUTES` | `15` | Minutos sin solicitudes de chunks antes de eliminar las copias de los chats privados con ayudantes. |
+| `BOT_HELPER_IDLE_TIMEOUT_MINUTES` | `15` | Minutos sin solicitudes de chunks antes de eliminar las copias de los chats privados con ayudantes (1–1440). |
 | `TELEGRAM_CHAT_ID` | *(Requerido)* | ID del supergrupo / foro de Telegram (ej: `-1001234567890`). |
 | `EXCLUDE_TOPIC_IDS` | *Vacío* | IDs numéricos de temas a excluir separados por comas (ej: `1,2`). |
 | `EXCLUDE_TOPIC_NAMES` | *Vacío* | Nombres de temas a excluir (ej: `General,Normas,Spam`). |
 | `INCLUDE_EXTENSIONS` | `.mkv` | Extensiones permitidas separadas por comas (ej: `.mkv,.mp4`). |
-| `POLL_INTERVAL_MINUTES` | `30` | Minutos entre comprobaciones periódicas de nuevos archivos. |
-| `CHUNK_SIZE_KB` | `1024` | Tamaño de bloque MTProto (1024 KB = 1 MB). |
-| `PREFETCH_CHUNKS` | `8` | Chunks contiguos a precargar en lecturas secuenciales. |
-| `READ_FLOOD_WAIT_MAX_SECONDS` | `60` | Segundos que una lectura puede esperar si Telegram limita las descargas (`FLOOD_WAIT`). Si Telegram pide esperar más, la lectura falla con un error de E/S en lugar de dejar el montaje colgado. Con `0` falla en el acto. La precarga nunca espera. |
-| `SYNC_FLOOD_WAIT_MAX_SECONDS` | `900` | Segundos que la sincronización puede esperar por `FLOOD_WAIT` en cada petición. Si se superan, la sincronización se interrumpe y el siguiente ciclo continúa donde se quedó. |
+| `POLL_INTERVAL_MINUTES` | `30` | Minutos entre comprobaciones periódicas de nuevos archivos (1–1440). |
+| `CHUNK_SIZE_KB` | `1024` | Tamaño de bloque MTProto (1024 KB = 1 MB). Valores válidos: 4, 8, 16, 32, 64, 128, 256, 512 o 1024. |
+| `PREFETCH_CHUNKS` | `8` | Chunks contiguos a precargar en lecturas secuenciales (0–64). |
+| `READ_FLOOD_WAIT_MAX_SECONDS` | `60` | Segundos que una lectura puede esperar si Telegram limita las descargas (`FLOOD_WAIT`). Si Telegram pide esperar más, la lectura falla con un error de E/S en lugar de dejar el montaje colgado. Con `0` falla en el acto (0–3600). La precarga nunca espera. |
+| `SYNC_FLOOD_WAIT_MAX_SECONDS` | `900` | Segundos que la sincronización puede esperar por `FLOOD_WAIT` en cada petición. Si se superan, la sincronización se interrumpe y el siguiente ciclo continúa donde se quedó (0–86400). |
+
+Si una variable tiene un valor inválido o fuera de rango, sgmount usa el valor por defecto y lo indica con un aviso (`Aviso de configuración`) al arrancar.
 
 ---
 

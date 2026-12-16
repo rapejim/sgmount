@@ -328,8 +328,11 @@ func (c *Client) resolvePeer(ctx context.Context) error {
 	if rawID < 0 {
 		strID := fmt.Sprintf("%d", rawID)
 		if strings.HasPrefix(strID, "-100") {
-			strID = strings.TrimPrefix(strID, "-100")
-			fmt.Sscanf(strID, "%d", &channelID)
+			id, err := strconv.ParseInt(strings.TrimPrefix(strID, "-100"), 10, 64)
+			if err != nil || id <= 0 {
+				return fmt.Errorf("TELEGRAM_CHAT_ID %d no es un ID de supergrupo válido", rawID)
+			}
+			channelID = id
 		} else {
 			channelID = -rawID
 		}
