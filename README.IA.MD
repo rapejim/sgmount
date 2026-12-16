@@ -138,12 +138,17 @@ sgmount/
 - Desduplicado (`fsname.Assign`): en cada grupo de nombres iguales tras sanear conserva el nombre la entrada más antigua (menor ID de tema, o menor ID de mensaje en ficheros) y el resto recibe un sufijo con su ID estable: `Título (ID de tema)` y `nombre (ID de mensaje).ext` (si aun así choca, se añade un contador). En la raíz del modo `movies` los ficheros no pueden tomar el nombre de una carpeta de tema. El resultado depende solo del contenido del índice, no del orden de llegada: los nombres son estables entre sincronizaciones y reinicios, y un duplicado nuevo no renombra el que ya estaba en Plex.
 - La auditoría comprobó que no hay *path traversal* hacia el host: estos nombres nunca se usan para construir rutas locales.
 
-### 4.4. Desmontaje en Caso de Cierre Abrupto
-- Si el proceso Go muere inesperadamente sin ejecutar `server.Unmount()`, el punto de montaje en el host quedará bloqueado con el error: `Transport endpoint is not connected`.
-- Para recuperarlo manualmente en el host:
+### 4.4. Desmontaje en Caso de Cierre Abrupto (SGM-021)
+- Si el proceso muere sin desmontar, el montaje queda en el host como `Transport endpoint is not connected`. **Docker no arranca un contenedor cuyo bind mount apunta a una ruta así** (`lstat …: transport endpoint is not connected`, comprobado con Docker 29), así que el código del contenedor no llega a ejecutarse: hay que evitar que quede colgado.
+- **Supervisor (`cmd/sgmount/supervisor.go`):** como PID 1, sgmount se relanza a sí mismo como hijo (`SGMOUNT_WORKER=1`), reenvía SIGTERM/SIGINT/SIGHUP y, si el hijo termina dejando `MOUNT_PATH` montado (pánico, OOM, `kill -9` del hijo), lo desmonta con `fusermount3 -u -z` antes de salir. No lee la configuración ni los secretos.
+- **Parada con ficheros abiertos:** `server.Unmount()` falla con `EBUSY` si Plex tiene algo abierto; `fusefs.Unmount` recurre entonces al desmontaje perezoso (`-z`), que con `rshared` se propaga al host.
+- **Al arrancar:** `fusefs.RecoverStale` desmonta un `MOUNT_PATH` colgado. Solo sirve si el bind mount es de una carpeta padre (Docker no comprueba la ruta colgada).
+- **No cubierto:** `kill -9` al PID 1 (`docker kill`, agotar el tiempo de parada) deja el montaje colgado y Docker no arranca. Recuperación manual en el host:
   ```bash
-  sudo fusermount3 -u /mnt/media/telegram || sudo umount -l /mnt/media/telegram
+  sudo fusermount3 -uz /mnt/media/telegram || sudo umount -l /mnt/media/telegram
   ```
+- **HEALTHCHECK:** `sgmount healthcheck` comprueba que `MOUNT_PATH` es un montaje `fuse.sgmount` y que responde a `stat`.
+- Índice de la raíz sin índice plano (SGM-018): `LookupRootFile` y `RootFileEntries` usan un índice perezoso (`rootFallback`) que se invalida en `rebuildNamesLocked`; benchmarks en `internal/cache/lookup_bench_test.go`.
 
 ---
 

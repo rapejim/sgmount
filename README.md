@@ -246,6 +246,35 @@ En Unraid, además, edita el contenedor (las plantillas ya instaladas no se actu
 
 Si falta algún permiso, sgmount no arranca y el log indica la carpeta o el fichero y la orden `chown` exacta. `/dev/fuse` en el host debe tener permisos `crw-rw-rw-` (lo habitual).
 
+### Montaje colgado ("Transport endpoint is not connected")
+
+Si sgmount termina sin desmontar, el montaje queda colgado en el host y **Docker no puede volver a arrancar el contenedor** (`lstat …: transport endpoint is not connected`). sgmount lo evita en los casos habituales:
+
+- **Caída del proceso** (error interno, falta de memoria): el proceso principal del contenedor vigila al que hace el trabajo y desmonta antes de salir, así que el reinicio automático funciona.
+- **Parada con Plex usando el montaje**: si el desmontaje normal falla porque hay ficheros abiertos, se hace un desmontaje perezoso.
+- **HEALTHCHECK**: la imagen comprueba que el montaje existe y responde; Docker y Unraid muestran el contenedor como `unhealthy` si no.
+
+Lo que no puede evitar es que se mate el contenedor de golpe (`docker kill`, o una parada que supera el tiempo de espera de Docker, 10 s por defecto). En ese caso, desmonta a mano en el host y arranca de nuevo:
+
+```bash
+sudo fusermount3 -uz /mnt/media/telegram || sudo umount -l /mnt/media/telegram
+```
+
+Si quieres que también ese caso se recupere solo, monta en el contenedor la **carpeta padre** del punto de montaje y apunta `MOUNT_PATH` a la subcarpeta. Docker no comprueba entonces la ruta colgada y sgmount la desmonta al arrancar. Por ejemplo, con el montaje en `/docker/sgmount/media` en el host:
+
+```yaml
+    environment:
+      - MOUNT_PATH=/mnt/host/media
+    volumes:
+      - type: bind
+        source: /docker/sgmount        # carpeta padre, propiedad de 99:100
+        target: /mnt/host
+        bind:
+          propagation: rshared
+```
+
+La carpeta padre debe ser exclusiva de sgmount (no uses `/mnt/user` en Unraid): el contenedor tiene acceso de escritura a todo su contenido.
+
 ## Seguridad de la sesión
 
 La sesión de usuario **equivale a tener la cuenta de Telegram abierta**: quien la obtenga puede leer y enviar mensajes, unirse a chats o cambiar ajustes como si fuera tú, sin código ni 2FA. Los tokens de bots dan control total de cada bot.

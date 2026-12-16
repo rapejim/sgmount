@@ -128,6 +128,12 @@ type MetadataStore struct {
 	topicEntries []TopicEntry
 	filesByName  map[int]map[string]*model.FileItem
 	fileEntries  map[int][]FileEntry
+
+	// Índice de la raíz cuando no hay índice plano (tema 0): caché de otro
+	// modo de contenido publicada como movies. Se calcula la primera vez que
+	// se pide y se invalida en cada rebuildNamesLocked (SGM-018).
+	rootFallbackEntries []FileEntry
+	rootFallbackByName  map[string]*model.FileItem
 }
 
 // NewMetadataStore inicializa el almacén de metadatos.
@@ -393,33 +399,61 @@ func (s *MetadataStore) TopicFileEntries(topicID int) []FileEntry {
 // plano (caché de otro modo de contenido), publica todos los archivos.
 func (s *MetadataStore) RootFileEntries() []FileEntry {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-
 	if _, ok := s.filesByTopic[0]; ok {
+		defer s.mu.RUnlock()
 		return append([]FileEntry(nil), s.fileEntries[0]...)
 	}
-	var files []*model.FileItem
-	for _, topicFiles := range s.filesByTopic {
-		files = append(files, topicFiles...)
+	if s.rootFallbackByName != nil {
+		defer s.mu.RUnlock()
+		return append([]FileEntry(nil), s.rootFallbackEntries...)
 	}
-	return namedFiles(files, s.topicsByName)
+	s.mu.RUnlock()
+
+	entries, _ := s.rootFallback()
+	return append([]FileEntry(nil), entries...)
 }
 
-// LookupRootFile busca por nombre visible un archivo publicado en la raíz.
+// LookupRootFile busca por nombre visible un archivo publicado en la raíz. Es
+// una búsqueda en mapa con y sin índice plano (SGM-018).
 func (s *MetadataStore) LookupRootFile(name string) (*model.FileItem, bool) {
 	s.mu.RLock()
-	_, flat := s.filesByTopic[0]
-	file, ok := s.filesByName[0][name]
-	s.mu.RUnlock()
-	if flat {
+	if _, flat := s.filesByTopic[0]; flat {
+		file, ok := s.filesByName[0][name]
+		s.mu.RUnlock()
 		return file, ok
 	}
-	for _, entry := range s.RootFileEntries() {
-		if entry.Name == name {
-			return entry.File, true
-		}
+	if s.rootFallbackByName != nil {
+		file, ok := s.rootFallbackByName[name]
+		s.mu.RUnlock()
+		return file, ok
 	}
-	return nil, false
+	s.mu.RUnlock()
+
+	_, byName := s.rootFallback()
+	file, ok := byName[name]
+	return file, ok
+}
+
+// rootFallback devuelve el índice de la raíz sin índice plano, calculándolo si
+// no existe. Toma s.mu en escritura.
+func (s *MetadataStore) rootFallback() ([]FileEntry, map[string]*model.FileItem) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.rootFallbackByName == nil {
+		var files []*model.FileItem
+		for _, topicFiles := range s.filesByTopic {
+			files = append(files, topicFiles...)
+		}
+		entries := namedFiles(files, s.topicsByName)
+		byName := make(map[string]*model.FileItem, len(entries))
+		for _, entry := range entries {
+			byName[entry.Name] = entry.File
+		}
+		s.rootFallbackEntries = entries
+		s.rootFallbackByName = byName
+	}
+	return s.rootFallbackEntries, s.rootFallbackByName
 }
 
 // rebuildNamesLocked recalcula el índice de nombres visibles a partir de los
@@ -427,6 +461,9 @@ func (s *MetadataStore) LookupRootFile(name string) (*model.FileItem, bool) {
 // tras cada cambio. El resultado depende solo del contenido del índice, no del
 // orden en que llegó, así que los nombres son estables entre sincronizaciones.
 func (s *MetadataStore) rebuildNamesLocked() {
+	s.rootFallbackEntries = nil
+	s.rootFallbackByName = nil
+
 	topics := make([]*model.Topic, 0, len(s.topicsByID))
 	for id, topic := range s.topicsByID {
 		if len(s.filesByTopic[id]) > 0 {
