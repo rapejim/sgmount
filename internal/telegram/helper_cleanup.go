@@ -238,7 +238,7 @@ func (c *Client) findHelperMessages(ctx context.Context, botPeer tg.InputPeerCla
 // ayudantes: las de ID conocido, previa verificación, y, para los bots a los
 // que se intentó enviar sin conocer el ID, las que se encuentren en su
 // historial reciente con la etiqueta exacta del fichero.
-func (c *Client) purgeHelperCopies(ctx context.Context, fileID int64, tag string, known map[*Client]int, attempted []*Client, reason string) {
+func (c *Client) purgeHelperCopies(ctx context.Context, fileName string, tag string, known map[*Client]int, attempted []*Client, reason string) {
 	match := exactHelperText(tag)
 	deleted := 0
 	for _, bot := range attempted {
@@ -260,26 +260,26 @@ func (c *Client) purgeHelperCopies(ctx context.Context, fileID int64, tag string
 		}
 		deleted += n
 		if err != nil {
-			slog.Warn("No se pudo limpiar la copia privada del ayudante", "motivo", reason, "bot", bot.botUsername, "file_id", fileID, "err", err)
+			slog.Warn("No se pudo limpiar la copia privada del ayudante", "motivo", reason, "bot", bot.botUsername, "file", fileName, "err", err)
 		}
 		if archiveErr := c.archiveHelperPeer(ctx, bot.helperPeer); archiveErr != nil {
 			slog.Warn("No se pudo mantener archivado el chat del ayudante tras la limpieza", "bot", bot.botUsername, "err", archiveErr)
 		}
 	}
-	slog.Info("Copias privadas de ayudantes eliminadas", "motivo", reason, "file_id", fileID, "borradas", deleted, "bots", len(attempted))
+	slog.Info("Copias privadas de ayudantes eliminadas", "motivo", reason, "file", fileName, "borradas", deleted, "bots", len(attempted))
 }
 
 // startHelperPurge lanza purgeHelperCopies en segundo plano con un contexto
 // propio: debe completarse aunque se haya cancelado la lectura que la provoca.
 // Se llama con helperMu tomado, para que quien retire el estado de helperFiles
 // y quien espere en helperCleanupWG vean siempre la limpieza ya registrada.
-func (c *Client) startHelperPurge(fileID int64, tag string, known map[*Client]int, attempted []*Client, reason string) {
+func (c *Client) startHelperPurge(fileName string, tag string, known map[*Client]int, attempted []*Client, reason string) {
 	c.helperCleanupWG.Add(1)
 	go func() {
 		defer c.helperCleanupWG.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), helperCleanupTimeout)
 		defer cancel()
-		c.purgeHelperCopies(ctx, fileID, tag, known, attempted, reason)
+		c.purgeHelperCopies(ctx, fileName, tag, known, attempted, reason)
 	}()
 }
 

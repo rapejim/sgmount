@@ -7,6 +7,7 @@ toolchain go1.27.5
 require (
 	github.com/gotd/td v0.179.0
 	github.com/hanwen/go-fuse/v2 v2.12.1
+	golang.org/x/term v0.49.0
 )
 
 require (
@@ -42,7 +43,7 @@ require (
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/tools v0.53.1-0.20261126161324-9b1bd87ef490 // indirect
 	rsc.io/qr v0.2.0 // indirect

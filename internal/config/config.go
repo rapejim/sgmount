@@ -22,6 +22,10 @@ type Config struct {
 	DebugLogs   bool
 	FileUID     uint32
 	FileGID     uint32
+	// Permisos del montaje (SGM-008). Por defecto 0440/0550: solo leen el
+	// propietario (PUID) y el grupo (PGID).
+	FileMode uint32
+	DirMode  uint32
 
 	// Credenciales de Telegram MTProto
 	APIID                int
@@ -93,6 +97,10 @@ func LoadFromEnv() (*Config, error) {
 	// Un tope de 0 es válido: la lectura falla en el acto ante cualquier FLOOD_WAIT.
 	cfg.ReadFloodWaitMax = getEnvAsSeconds("READ_FLOOD_WAIT_MAX_SECONDS", DefaultReadFloodWaitMax)
 	cfg.SyncFloodWaitMax = getEnvAsSeconds("SYNC_FLOOD_WAIT_MAX_SECONDS", DefaultSyncFloodWaitMax)
+
+	if err := cfg.loadModes(); err != nil {
+		return nil, err
+	}
 
 	// Secretos: la sesión da control total de la cuenta de Telegram y los
 	// tokens, de cada bot. Se prefieren desde fichero (SGM-009).
@@ -212,6 +220,43 @@ func ScrubSecretEnv() {
 	for _, name := range secretEnvVars {
 		_ = os.Unsetenv(name)
 	}
+}
+
+// loadModes lee FILE_MODE y DIR_MODE (octal). Sin definirlas, el montaje
+// solo es legible por PUID y PGID (0440/0550). Si PUID y PGID son 0 (sin
+// configurar), se mantiene la lectura para todos (0444/0555), como antes,
+// para no dejar a Plex sin acceso, y se avisa.
+func (c *Config) loadModes() error {
+	defFile, defDir := uint32(0440), uint32(0550)
+	_, fileSet := os.LookupEnv("FILE_MODE")
+	_, dirSet := os.LookupEnv("DIR_MODE")
+	if c.FileUID == 0 && c.FileGID == 0 && !fileSet && !dirSet {
+		defFile, defDir = 0444, 0555
+		c.addWarning("PUID y PGID son 0: el montaje es legible por cualquier usuario del host. Define PUID/PGID con el usuario de Plex para restringirlo a él (FILE_MODE 0440, DIR_MODE 0550)")
+	}
+	var err error
+	if c.FileMode, err = parseMode("FILE_MODE", defFile); err != nil {
+		return err
+	}
+	if c.DirMode, err = parseMode("DIR_MODE", defDir); err != nil {
+		return err
+	}
+	return nil
+}
+
+// parseMode lee un permiso octal (p. ej. 0440 o 440) de la variable name.
+// Solo admite bits rwx (1–0777; 0 haría que go-fuse publicara 0644): un valor inválido es un error, no se
+// sustituye en silencio.
+func parseMode(name string, fallback uint32) (uint32, error) {
+	val := strings.TrimSpace(os.Getenv(name))
+	if val == "" {
+		return fallback, nil
+	}
+	mode, err := strconv.ParseUint(val, 8, 32)
+	if err != nil || mode == 0 || mode > 0777 {
+		return 0, fmt.Errorf("%s=%q no es un permiso octal válido (p. ej. 0440)", name, val)
+	}
+	return uint32(mode), nil
 }
 
 func (c *Config) addWarning(warning string) {
