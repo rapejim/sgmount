@@ -70,6 +70,8 @@ type Client struct {
 	// selfID es el ID de usuario del Userbot. En un bot ayudante es el único
 	// remitente cuyos mensajes se aceptan (SGM-020).
 	selfID       int64
+	userReadMu   sync.Mutex
+	userReads    map[int64]time.Time
 	chunkMu      sync.Mutex
 	chunkFlights map[chunkRequestKey]*chunkFlight
 
@@ -987,8 +989,39 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 			if c.botHelpers {
 				return c.fetchChunkWithHelper(ctx, file, partIndex, chunkSize)
 			}
+			c.noteUserRead(file)
 			return c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
 		})
+	}
+}
+
+// noteUserRead registra en INFO, una vez por fichero, que el Userbot empieza a
+// descargarlo. Vuelve a registrarse si el fichero lleva más de
+// BOT_HELPER_IDLE_TIMEOUT_MINUTES sin descargas (como las copias de los
+// ayudantes, que se borran tras ese tiempo).
+func (c *Client) noteUserRead(file *model.FileItem) {
+	idle := c.cfg.BotHelperIdleTimeout
+	if idle <= 0 {
+		idle = 15 * time.Minute
+	}
+	now := time.Now()
+	c.userReadMu.Lock()
+	if c.userReads == nil {
+		c.userReads = make(map[int64]time.Time)
+	}
+	last, seen := c.userReads[file.ID]
+	c.userReads[file.ID] = now
+	logIt := !seen || now.Sub(last) > idle
+	if logIt {
+		for id, t := range c.userReads {
+			if now.Sub(t) > idle {
+				delete(c.userReads, id)
+			}
+		}
+	}
+	c.userReadMu.Unlock()
+	if logIt {
+		slog.Info("Fichero solicitado: lo descarga el Userbot", "file", file.FileName)
 	}
 }
 

@@ -28,6 +28,7 @@ type helperIncoming struct {
 
 type helperFileState struct {
 	tag       string
+	fileName  string // nombre del fichero, para los logs
 	locations map[*Client]*helperLocation
 	messageID map[*Client]int
 	// attempted son los bots a los que se intentó enviar la copia, se conozca
@@ -499,11 +500,12 @@ func (c *Client) prepareHelperCopies(ctx context.Context, file *model.FileItem) 
 			return nil, ctx.Err()
 		}
 	}
-	state := &helperFileState{tag: tag, locations: make(map[*Client]*helperLocation), messageID: make(map[*Client]int), attempted: make(map[*Client]struct{}), ready: make(chan struct{}), lastUsed: time.Now()}
+	state := &helperFileState{tag: tag, fileName: file.FileName, locations: make(map[*Client]*helperLocation), messageID: make(map[*Client]int), attempted: make(map[*Client]struct{}), ready: make(chan struct{}), lastUsed: time.Now()}
 	c.helperFiles[file.ID] = state
 	waiter := make(chan helperIncoming, len(c.helperBots))
 	c.helperWaiters[tag] = waiter
 	c.helperMu.Unlock()
+	slog.Info("Fichero solicitado: se envía a los bots ayudantes para descargarlo", "file", file.FileName, "bots", len(c.helperBots))
 	var wg sync.WaitGroup
 	sendErrors := make(chan error, len(c.helperBots))
 	failedSends := 0
@@ -593,7 +595,7 @@ func (c *Client) prepareHelperCopies(ctx context.Context, file *model.FileItem) 
 		}
 		known, attempted := snapshotHelperCopies(state)
 		if len(attempted) > 0 {
-			c.startHelperPurge(file.ID, tag, known, attempted, "preparación fallida o cancelada")
+			c.startHelperPurge(file.FileName, tag, known, attempted, "preparación fallida o cancelada")
 		}
 		close(state.ready)
 		c.helperMu.Unlock()
@@ -656,7 +658,7 @@ func (c *Client) armHelperCleanup(fileID int64, state *helperFileState) {
 		}
 		delete(c.helperFiles, fileID)
 		known, attempted := snapshotHelperCopies(state)
-		c.startHelperPurge(fileID, state.tag, known, attempted, "inactividad")
+		c.startHelperPurge(state.fileName, state.tag, known, attempted, "inactividad")
 		c.helperMu.Unlock()
 	})
 }
