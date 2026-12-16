@@ -30,7 +30,22 @@ type RootNode struct {
 	fetcher             stream.ChunkFetcherFunc
 	prefetchParallelism func() int
 	movieMode           bool
+	modes               Modes
 }
+
+// Modes son los permisos de los ficheros y carpetas del montaje (SGM-008). Con
+// default_permissions el kernel los aplica junto con PUID/PGID.
+type Modes struct {
+	File uint32
+	Dir  uint32
+}
+
+// DefaultModes deja leer solo al propietario y al grupo.
+var DefaultModes = Modes{File: 0440, Dir: 0550}
+
+// SetModes fija los permisos que publicará el montaje. Debe llamarse antes de
+// montar.
+func (r *RootNode) SetModes(m Modes) { r.modes = m }
 
 // NewRootNode crea la raíz del sistema de archivos.
 func NewRootNode(
@@ -54,7 +69,21 @@ func NewRootNode(
 		fetcher:             fetcher,
 		movieMode:           movieMode,
 		prefetchParallelism: getParallelism,
+		modes:               DefaultModes,
 	}
+}
+
+var _ = (gofuse.NodeGetattrer)((*RootNode)(nil))
+
+// Getattr publica los permisos de la raíz del montaje. Su propietario es el
+// usuario del proceso y no PUID: go-fuse abre un fichero en la raíz al montar
+// (WaitMount) y, con default_permissions, el proceso necesita poder entrar en
+// ella aunque PUID sea otro usuario (p. ej. sgmount 99 y Plex 1001). El grupo
+// sigue siendo PGID, así que nadie más gana acceso.
+func (r *RootNode) Getattr(ctx context.Context, fh gofuse.FileHandle, out *fuse.AttrOut) syscall.Errno {
+	out.Mode = fuse.S_IFDIR | r.modes.Dir
+	out.Uid = uint32(os.Getuid())
+	return 0
 }
 
 var _ = (gofuse.NodeReaddirer)((*RootNode)(nil))
@@ -106,7 +135,7 @@ func (r *RootNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) 
 		return nil, syscall.ENOENT
 	}
 
-	out.Mode = fuse.S_IFDIR | 0755
+	out.Mode = fuse.S_IFDIR | r.modes.Dir
 	out.Ino = uint64(topic.ID + 1000)
 
 	topicNode := &TopicNode{
@@ -117,6 +146,7 @@ func (r *RootNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) 
 		prefetchChunks:      r.prefetchChunks,
 		fetcher:             r.fetcher,
 		prefetchParallelism: r.prefetchParallelism,
+		modes:               r.modes,
 	}
 
 	ch := r.NewInode(ctx, topicNode, gofuse.StableAttr{
@@ -128,7 +158,7 @@ func (r *RootNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) 
 }
 
 func (r *RootNode) newFileInode(ctx context.Context, file *model.FileItem, out *fuse.EntryOut) (*gofuse.Inode, syscall.Errno) {
-	out.Mode = fuse.S_IFREG | 0444
+	out.Mode = fuse.S_IFREG | r.modes.File
 	out.Size = uint64(file.FileSize)
 	out.Ino = uint64(file.ID)
 	out.SetTimes(&file.Date, &file.Date, nil)
@@ -140,6 +170,7 @@ func (r *RootNode) newFileNode(file *model.FileItem) *FileNode {
 	return &FileNode{
 		file: file, chunkSize: r.chunkSize, prefetchChunks: r.prefetchChunks,
 		chunkCache: r.chunkCache, fetcher: r.fetcher, prefetchParallelism: r.prefetchParallelism,
+		modes: r.modes,
 	}
 }
 
@@ -153,9 +184,19 @@ type TopicNode struct {
 	prefetchChunks      int
 	fetcher             stream.ChunkFetcherFunc
 	prefetchParallelism func() int
+	modes               Modes
 }
 
 var _ = (gofuse.NodeReaddirer)((*TopicNode)(nil))
+var _ = (gofuse.NodeGetattrer)((*TopicNode)(nil))
+
+// Getattr publica los permisos de la carpeta del tema.
+func (tn *TopicNode) Getattr(ctx context.Context, fh gofuse.FileHandle, out *fuse.AttrOut) syscall.Errno {
+	out.Mode = fuse.S_IFDIR | tn.modes.Dir
+	out.Ino = uint64(tn.topic.ID + 1000)
+	return 0
+}
+
 var _ = (gofuse.NodeLookuper)((*TopicNode)(nil))
 
 // Readdir lista los archivos del tema con su nombre visible (saneado y único).
@@ -184,7 +225,7 @@ func (tn *TopicNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut
 		return nil, syscall.ENOENT
 	}
 
-	out.Mode = fuse.S_IFREG | 0444
+	out.Mode = fuse.S_IFREG | tn.modes.File
 	out.Size = uint64(fileItem.FileSize)
 	out.Ino = uint64(fileItem.ID)
 	out.SetTimes(&fileItem.Date, &fileItem.Date, nil)
@@ -196,6 +237,7 @@ func (tn *TopicNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut
 		chunkCache:          tn.chunkCache,
 		fetcher:             tn.fetcher,
 		prefetchParallelism: tn.prefetchParallelism,
+		modes:               tn.modes,
 	}
 
 	ch := tn.NewInode(ctx, fileNode, gofuse.StableAttr{
@@ -215,6 +257,7 @@ type FileNode struct {
 	chunkCache          *cache.MemoryChunkCache
 	fetcher             stream.ChunkFetcherFunc
 	prefetchParallelism func() int
+	modes               Modes
 
 	readerMu sync.Mutex
 	reader   *stream.FileReader
@@ -226,7 +269,7 @@ var _ = (gofuse.NodeGetattrer)((*FileNode)(nil))
 // Getattr reporta tamaño y permisos para stat y ffprobe de Plex.
 func (fn *FileNode) Getattr(ctx context.Context, fh gofuse.FileHandle, out *fuse.AttrOut) syscall.Errno {
 	slog.Debug("Consulta de atributos FUSE", "file_name", fn.file.FileName, "file_id", fn.file.ID, "size", fn.file.FileSize)
-	out.Mode = fuse.S_IFREG | 0444
+	out.Mode = fuse.S_IFREG | fn.modes.File
 	out.Size = uint64(fn.file.FileSize)
 	out.Ino = uint64(fn.file.ID)
 	out.SetTimes(&fn.file.Date, &fn.file.Date, nil)
@@ -321,9 +364,12 @@ func Mount(
 	opts := &gofuse.Options{
 		MountOptions: fuse.MountOptions{
 			AllowOther: true, // Requerido para compartir FUSE con otros contenedores (Plex)
-			FsName:     "sgmount",
-			Name:       "sgmount",
-			Debug:      false,
+			// El kernel aplica propietario (PUID/PGID) y modos: sin esta opción
+			// cualquier usuario del host podría leer el montaje (SGM-008).
+			Options: []string{"default_permissions"},
+			FsName:  "sgmount",
+			Name:    "sgmount",
+			Debug:   false,
 		},
 		UID:          fileUID,
 		GID:          fileGID,

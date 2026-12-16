@@ -14,6 +14,10 @@ func setRequiredEnv(t *testing.T) {
 	t.Setenv("TELEGRAM_API_ID", "12345")
 	t.Setenv("TELEGRAM_API_HASH", "abcdef0123456789")
 	t.Setenv("TELEGRAM_CHAT_ID", "-1001234567890")
+	// Con PUID/PGID definidos no hay aviso de permisos del montaje (SGM-008),
+	// así que los tests de secretos cuentan solo sus propios avisos.
+	t.Setenv("PUID", "99")
+	t.Setenv("PGID", "100")
 	for _, name := range []string{EnvStringSession, EnvStringSession + fileSuffix, EnvBotTokens, EnvBotTokens + fileSuffix} {
 		t.Setenv(name, "")
 	}

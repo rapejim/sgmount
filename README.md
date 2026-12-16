@@ -49,8 +49,10 @@ nano .env
 | `CACHE_DIR` | `/cache` | Ruta para guardar `metadata.json`, el progreso temporal de sincronización (`search_progress.json`) y caché temporal. |
 | `CACHE_SIZE_MB` | `1024` | Tamaño máximo en MB de la caché de chunks en memoria. |
 | `CONTENT_TYPE` | `shows` | `shows` organiza los archivos en carpetas por tema. `movies` deja las películas sueltas en la raíz y agrupa las partes identificadas por `ptX` o `partX` antes de la extensión en una carpeta con el nombre de su tema. |
-| `PUID` | `0` | UID que FUSE muestra como propietario de archivos y carpetas (en Unraid suele ser `99`). |
-| `PGID` | `0` | GID que FUSE muestra como grupo de archivos y carpetas (en Unraid suele ser `100`). |
+| `PUID` | `0` | Propietario de archivos y carpetas del montaje: **el usuario con el que corre Plex** (en Unraid suele ser `99`). Ver [Quién puede leer el montaje](#quién-puede-leer-el-montaje). |
+| `PGID` | `0` | Grupo de archivos y carpetas del montaje: el grupo de Plex (en Unraid suele ser `100`). |
+| `FILE_MODE` | `0440` | Permisos (octal) de los archivos del montaje. Con `PUID` y `PGID` a `0` el valor por defecto es `0444`. |
+| `DIR_MODE` | `0550` | Permisos (octal) de las carpetas del montaje. Con `PUID` y `PGID` a `0` el valor por defecto es `0555`. |
 | `DEBUG_LOGS` | `false` | Con `true`, muestra trazas detalladas de llamadas MTProto, lecturas FUSE y transferencia de chunks. |
 | `TELEGRAM_API_ID` | *(Requerido)* | ID de aplicación obtenido en my.telegram.org. |
 | `TELEGRAM_API_HASH` | *(Requerido)* | Hash de aplicación obtenido en my.telegram.org. |
@@ -122,8 +124,8 @@ services:
     restart: unless-stopped
     network_mode: host
     environment:
-      - PUID=1000
-      - PGID=1000
+      - PUID=99    # los mismos que sgmount (.env)
+      - PGID=100
       - TZ=Europe/Madrid
       - VERSION=docker
     volumes:
@@ -205,6 +207,18 @@ La sesión de usuario es obligatoria para indexar el supergrupo. Si la cuenta ti
 Si necesitas ver la cadena (por ejemplo, para pegarla en otro sistema), usa `-print`. Solo funciona en una terminal interactiva (con `docker run -it`): si la salida va a un fichero, un pipe o los logs de un contenedor, `auth` se niega antes de iniciar sesión.
 
 ---
+
+## Quién puede leer el montaje
+
+El montaje usa `allow_other` para que Plex, en otro contenedor, pueda leerlo, y `default_permissions` para que el kernel aplique propietario y permisos (SGM-008). Por defecto:
+
+- Archivos `0440` y carpetas `0550`, con propietario `PUID` y grupo `PGID`: **solo los leen ese usuario y los miembros de ese grupo**. Cualquier otro usuario del host recibe `Permission denied`.
+- La carpeta raíz del montaje tiene como propietario al usuario del proceso de sgmount (`99` por defecto) y como grupo `PGID`; ese usuario puede listar los nombres de la raíz, pero no entrar en las carpetas ni abrir archivos.
+- **Plex debe correr con `PUID` como usuario o con `PGID` como grupo.** Por ejemplo, con la imagen de linuxserver, usa en sgmount los mismos `PUID`/`PGID` que en Plex.
+- Si `PUID` y `PGID` valen `0` (sin configurar), el montaje sigue siendo legible por todos (`0444`/`0555`), como en versiones anteriores, y sgmount avisa al arrancar.
+- `root` del host siempre puede leerlo.
+
+Si necesitas otro reparto, ajusta `FILE_MODE` y `DIR_MODE` (por ejemplo `0444` y `0555` para que lo lea cualquiera, como antes).
 
 ## Seguridad del contenedor
 
