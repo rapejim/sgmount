@@ -19,6 +19,11 @@ import (
 )
 
 const helperCaptionPrefix = "sgm1_"
+
+// ErrShortChunk indica que Telegram devolvió un chunk con una longitud distinta
+// de la esperada (SGM-017).
+var ErrShortChunk = errors.New("chunk de tamaño inesperado")
+
 const helperStartPrefix = "sgmh1_"
 
 type helperIncoming struct {
@@ -457,6 +462,17 @@ func (c *Client) fetchChunkAt(ctx context.Context, file *model.FileItem, partInd
 		}
 		switch value := res.(type) {
 		case *tg.UploadFile:
+			// Un bloque de longitud distinta a la esperada daría un vídeo
+			// truncado o corrupto (SGM-017): se reintenta una vez y, si
+			// persiste, es un error (otro bot o el Userbot pueden servirlo).
+			if want := file.ChunkLen(partIndex, chunkSize); len(value.Bytes) != want {
+				err := fmt.Errorf("%w: %d bytes, se esperaban %d", ErrShortChunk, len(value.Bytes), want)
+				if attempt < 2 {
+					slog.Warn("Telegram devolvió un chunk de tamaño inesperado; se reintenta", "file_name", file.FileName, "part_index", partIndex, "helper", c.isHelper, "err", err)
+					continue
+				}
+				return nil, err
+			}
 			return value.Bytes, nil
 		case *tg.UploadFileCDNRedirect:
 			return nil, errors.New("redirección a CDN no implementada")

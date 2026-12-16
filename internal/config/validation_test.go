@@ -30,7 +30,9 @@ func TestValidationWarnings(t *testing.T) {
 		{"CONTENT_TYPE", "false", func(c *Config) bool { return c.ContentType == "shows" }, true},
 		{"CONTENT_TYPE", "Movies", func(c *Config) bool { return c.ContentType == "movies" }, false},
 		{"PUID", "-1", func(c *Config) bool { return c.FileUID == 0 }, true},
-		{"EXCLUDE_TOPIC_IDS", "1, x, 3", func(c *Config) bool { return c.ExcludeTopicIDs[1] && c.ExcludeTopicIDs[3] && len(c.ExcludeTopicIDs) == 2 }, true},
+		{"EXCLUDE_TOPIC_IDS", "1, x, 3", func(c *Config) bool {
+			return c.ExcludeTopicIDs[1] && c.ExcludeTopicIDs[3] && len(c.ExcludeTopicIDs) == 2
+		}, true},
 		{"BOT_HELPER_IDLE_TIMEOUT_MINUTES", "0", func(c *Config) bool { return c.BotHelperIdleTimeout == 15*time.Minute }, true},
 	}
 	for _, tc := range cases {
