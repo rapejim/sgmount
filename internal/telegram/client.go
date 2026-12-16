@@ -54,7 +54,6 @@ type Client struct {
 	oldestDateReady  bool
 	helperBots       []*Client
 	botHelpers       bool
-	helperIncoming   chan helperIncoming
 	helperWaiters    map[string]chan helperIncoming
 	helperMu         sync.Mutex
 	helperFiles      map[int64]*helperFileState
@@ -68,8 +67,11 @@ type Client struct {
 	botUsername      string
 	helperCancel     context.CancelFunc
 	onHelperIncoming func(helperIncoming)
-	chunkMu          sync.Mutex
-	chunkFlights     map[chunkRequestKey]*chunkFlight
+	// selfID es el ID de usuario del Userbot. En un bot ayudante es el único
+	// remitente cuyos mensajes se aceptan (SGM-020).
+	selfID       int64
+	chunkMu      sync.Mutex
+	chunkFlights map[chunkRequestKey]*chunkFlight
 
 	// floodGate recuerda el FLOOD_WAIT activo de upload.getFile en esta cuenta
 	// para rechazar en el acto las descargas que no puedan esperarlo (SGM-015).
@@ -97,7 +99,7 @@ var errChunkFetchAborted = errors.New("descarga de chunk abortada")
 // NewClient inicializa la conexión con Telegram según la configuración.
 func NewClient(cfg *config.Config) *Client {
 	return &Client{
-		cfg: cfg, helperIncoming: make(chan helperIncoming, 256), helperWaiters: make(map[string]chan helperIncoming), helperFiles: make(map[int64]*helperFileState), chunkFlights: make(map[chunkRequestKey]*chunkFlight),
+		cfg: cfg, helperWaiters: make(map[string]chan helperIncoming), helperFiles: make(map[int64]*helperFileState), chunkFlights: make(map[chunkRequestKey]*chunkFlight),
 	}
 }
 
@@ -306,6 +308,7 @@ func (c *Client) authenticate(ctx context.Context) error {
 			return c.client.Self(ctx)
 		})
 		if err == nil {
+			c.selfID = user.ID
 			slog.Info("Sesión autorizada preexistente activa", "username", user.Username, "user_id", user.ID)
 			return nil
 		}

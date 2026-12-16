@@ -66,10 +66,19 @@ func (c *Client) startHelpers(ctx context.Context) {
 		bot *Client
 		err error
 	}
+	if c.selfID == 0 {
+		self, err := c.client.Self(ctx)
+		if err != nil {
+			slog.Error("No se pudo obtener el ID del Userbot; se usará únicamente la sesión de usuario", "err", err)
+			return
+		}
+		c.selfID = self.ID
+	}
 	results := make(chan helperResult, len(c.cfg.BotTokens))
 	for _, token := range c.cfg.BotTokens {
 		bot := c.newHelperClient(token)
 		bot.chunkSemaphore = make(chan struct{}, 1)
+		bot.selfID = c.selfID
 		botCtx, cancel := context.WithCancel(ctx)
 		bot.helperCancel = cancel
 		bot.onHelperIncoming = c.routeHelperIncoming
@@ -120,18 +129,14 @@ func (c *Client) startHelpers(ctx context.Context) {
 func (c *Client) runHelper(ctx context.Context, onReady func() error) error {
 	opts := telegram.Options{UpdateHandler: telegram.UpdateHandlerFunc(func(_ context.Context, updates tg.UpdatesClass) error {
 		for _, message := range helperMessages(updates) {
-			if message == nil || message.Out {
+			if message == nil || message.Out || !fromUser(message, c.selfID) {
+				// Cualquiera puede escribir a un bot: solo se atienden los
+				// mensajes del Userbot y el resto se ignora sin registrar
+				// nada, para que no sirvan para inundar los logs (SGM-020).
 				continue
 			}
-			incoming := helperIncoming{bot: c, message: message}
 			if c.onHelperIncoming != nil {
-				c.onHelperIncoming(incoming)
-			} else {
-				select {
-				case c.helperIncoming <- incoming:
-				default:
-					slog.Warn("Se descartó una actualización entrante del bot ayudante", "bot", c.botUsername)
-				}
+				c.onHelperIncoming(helperIncoming{bot: c, message: message})
 			}
 		}
 		return nil
@@ -171,13 +176,23 @@ func (c *Client) routeHelperIncoming(incoming helperIncoming) {
 		case waiter <- incoming:
 		default:
 		}
-		return
 	}
-	select {
-	case c.helperIncoming <- incoming:
-	default:
-		slog.Warn("Se descartó una actualización entrante del bot ayudante", "bot", incoming.bot.botUsername)
+	// Un mensaje que no espera nadie (p. ej. una copia que llega tarde) se
+	// descarta: la limpieza por etiqueta borra después esas copias.
+}
+
+// fromUser indica si message lo envió el usuario userID. En los chats
+// privados Telegram suele omitir from_id y el remitente es el propio chat.
+func fromUser(message *tg.Message, userID int64) bool {
+	if userID == 0 {
+		return false
 	}
+	peer := message.PeerID
+	if from, ok := message.GetFromID(); ok {
+		peer = from
+	}
+	user, ok := peer.(*tg.PeerUser)
+	return ok && user.UserID == userID
 }
 
 func helperMessages(updates tg.UpdatesClass) []*tg.Message {
