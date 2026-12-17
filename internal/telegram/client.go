@@ -67,7 +67,7 @@ type Client struct {
 	helperPeer        tg.InputPeerClass
 	helperHandshake   chan *tg.Message
 	isHelper          bool
-	chunkSemaphore    chan struct{}
+	chunkSlot         helperSlot // un getFile a la vez por bot, lecturas primero
 	botUsername       string
 	helperCancel      context.CancelFunc
 	onHelperIncoming  func(helperIncoming)
@@ -997,7 +997,7 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 				return c.fetchChunkWithHelper(ctx, file, partIndex, chunkSize)
 			}
 			c.noteUserRead(file)
-			return c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
+			return c.fetchChunkWithUserRetry(ctx, file, partIndex, chunkSize)
 		})
 	}
 }

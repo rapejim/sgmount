@@ -284,3 +284,33 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// La precarga deja libre la cuarta parte de los huecos y reparte el resto
+// entre los ficheros que precargan a la vez.
+func TestPrefetchReserveAndShare(t *testing.T) {
+	l := NewLimiter(8)
+	if got := l.readReserve(); got != 2 {
+		t.Fatalf("readReserve() = %d, se esperaban 2 de 8", got)
+	}
+	if got := l.prefetchWorkers(16); got != 6 {
+		t.Fatalf("con un fichero precargando: %d descargas, se esperaban 6", got)
+	}
+	for i := 0; i < 4; i++ {
+		l.startPrefetcher()
+	}
+	if got := l.prefetchWorkers(16); got != 1 {
+		t.Fatalf("con 4 ficheros precargando: %d descargas, se esperaba 1", got)
+	}
+	ok := 0
+	for i := 0; i < 8; i++ {
+		if got, _ := l.acquire(context.Background(), true); got {
+			ok++
+		}
+	}
+	if ok != 6 {
+		t.Fatalf("huecos de precarga = %d, se esperaban 6 (2 reservados a lecturas)", ok)
+	}
+	if NewLimiter(2).readReserve() != 1 {
+		t.Fatal("con pocos huecos se reserva al menos uno")
+	}
+}

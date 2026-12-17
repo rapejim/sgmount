@@ -142,3 +142,20 @@ func TestGateAdmitWithoutActiveFloodWaitReturnsImmediately(t *testing.T) {
 		t.Fatalf("Admit() = %v, se esperaba nil", err)
 	}
 }
+
+func TestDeferIsSkipped(t *testing.T) {
+	base := errors.New("rpc error code -503: Timeout")
+	err := Defer(base)
+	if !IsSkipped(err) || !errors.Is(err, base) {
+		t.Fatalf("Defer(%v) debe reconocerse como cedido y envolver el original", base)
+	}
+	if RetryableBy(WithoutWait(context.Background()), err) {
+		t.Fatal("otra precarga no debe reintentarlo")
+	}
+	if !RetryableBy(context.Background(), err) {
+		t.Fatal("una lectura que puede esperar debe reintentarlo")
+	}
+	if Defer(nil) != nil {
+		t.Fatal("Defer(nil) debe ser nil")
+	}
+}

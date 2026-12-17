@@ -35,6 +35,11 @@ var errPrefetchSkipped = errors.New("precarga omitida por el límite de descarga
 // leyendo cabecera y cola) no disparan descargas de más.
 const seqMinChunks = 2
 
+// slowReadThreshold es a partir de cuánto se registra en WARN una lectura que
+// terminó bien pero tardó (p. ej. un atasco tras un salto), para poder
+// diagnosticarlo sin activar DEBUG.
+const slowReadThreshold = 10 * time.Second
+
 // Access guarda el patrón de acceso de un descriptor abierto para detectar
 // lectura secuencial. El valor cero es válido. Cada FileHandle de FUSE tiene el
 // suyo, de modo que dos lectores del mismo fichero no se estorban.
@@ -174,7 +179,11 @@ func (r *FileReader) ReadAtAccess(ctx context.Context, p []byte, offset int64, a
 	ctx = floodwait.WithStart(ctx, started)
 	slog.Debug("Solicitud de lectura de archivo", "file_name", r.file.FileName, "file_id", r.file.ID, "offset", offset, "requested_bytes", len(p))
 	defer func() {
-		slog.Debug("Lectura de archivo completada", "file_name", r.file.FileName, "file_id", r.file.ID, "offset", offset, "requested_bytes", len(p), "read_bytes", totalRead, "duration", time.Since(started), "err", readErr)
+		duration := time.Since(started)
+		slog.Debug("Lectura de archivo completada", "file_name", r.file.FileName, "file_id", r.file.ID, "offset", offset, "requested_bytes", len(p), "read_bytes", totalRead, "duration", duration, "err", readErr)
+		if readErr == nil && duration >= slowReadThreshold {
+			slog.Warn("Lectura lenta: Telegram tardó en servir los datos", "file", r.file.FileName, "offset", offset, "duration", duration.Round(time.Millisecond))
+		}
 	}()
 
 	if offset < 0 {
@@ -318,7 +327,11 @@ func (r *FileReader) fetchAndStore(ctx context.Context, partIndex int, flight *i
 	// 3. Reservar hueco en el límite global de descargas (SGM-016). La
 	// precarga no espera: si no hay hueco, se omite.
 	prefetch := isPrefetch(ctx)
+	waitStart := time.Now()
 	ok, err := r.limiter.acquire(ctx, prefetch)
+	if wait := time.Since(waitStart); !prefetch && wait > time.Second {
+		slog.Debug("Lectura en espera de un hueco de descarga (MAX_CONCURRENT_DOWNLOADS)", "file_name", r.file.FileName, "part_index", partIndex, "espera", wait)
+	}
 	if err != nil || !ok {
 		if err == nil {
 			err = errPrefetchSkipped
@@ -445,6 +458,7 @@ func (r *FileReader) prefetchNextChunks(startPart, window int) {
 		if workers > len(targets) {
 			workers = len(targets)
 		}
+		workers = r.limiter.prefetchWorkers(workers)
 	}
 	if workers == 1 {
 		for _, targetPart := range targets {
