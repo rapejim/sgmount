@@ -28,6 +28,8 @@ func TestValidationWarnings(t *testing.T) {
 		{"BOT_HELPER_MIN_CHUNKS", "5000", func(c *Config) bool { return c.BotHelperMinChunks == 16 }, true},
 		{"BOT_HELPER_SCALE_INTERVAL_SECONDS", "0", func(c *Config) bool { return c.BotHelperScaleInterval == 0 }, false},
 		{"BOT_HELPER_SCALE_INTERVAL_SECONDS", "999", func(c *Config) bool { return c.BotHelperScaleInterval == 15*time.Second }, true},
+		{"BOT_HELPER_ERROR_PAUSE_SECONDS", "30", func(c *Config) bool { return c.BotHelperErrorPause == 30*time.Second }, false},
+		{"BOT_HELPER_ERROR_PAUSE_SECONDS", "-1", func(c *Config) bool { return c.BotHelperErrorPause == 15*time.Second }, true},
 		{"MAX_CONCURRENT_DOWNLOADS", "4", func(c *Config) bool { return c.MaxDownloads == 4 }, false},
 		{"MAX_CONCURRENT_DOWNLOADS", "0", func(c *Config) bool { return c.MaxDownloads == 8 }, true},
 		{"MAX_CONCURRENT_DOWNLOADS", "100", func(c *Config) bool { return c.MaxDownloads == 8 }, true},

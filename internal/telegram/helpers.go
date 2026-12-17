@@ -455,11 +455,16 @@ func (c *Client) fetchChunkAt(ctx context.Context, file *model.FileItem, partInd
 //  1. Mientras el fichero lleva BOT_HELPER_MIN_CHUNKS chunks o menos en el
 //     periodo de inactividad, lo descarga el Userbot. Así las lecturas cortas
 //     (ffprobe al analizar la biblioteca) no reenvían nada.
-//  2. Al superarlo, se reenvía al primer bot y, mientras llega la copia, el
-//     chunk lo descarga el Userbot para no hacer esperar a la lectura.
-//  3. Se añade el siguiente bot solo si llega una petición, todos los bots
-//     con copia están ocupados descargando ese fichero y han pasado
+//  2. Al superarlo, se reenvía a un bot y, mientras llega la copia, el chunk
+//     lo descarga el Userbot para no hacer esperar a la lectura.
+//  3. Se añade otro bot solo si llega una petición, todos los bots con copia
+//     están ocupados descargando ese fichero y han pasado
 //     BOT_HELPER_SCALE_INTERVAL_SECONDS desde que llegó la última copia.
+//
+// Si un bot falla (p. ej. "-503: Timeout" de Telegram), se pausa
+// BOT_HELPER_ERROR_PAUSE_SECONDS y el chunk se pide a otro bot con copia; si no hay, se
+// reenvía a otro bot en el acto. El Userbot es el último recurso, y si está en
+// FLOOD_WAIT no se le asigna un chunk que pueda descargar un bot.
 //
 // Los reenvíos corren en segundo plano, de uno en uno por fichero.
 func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem, partIndex, chunkSize int) ([]byte, error) {
@@ -469,8 +474,9 @@ func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem,
 		return c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
 	}
 	state, bot, loc := c.pickHelper(file, tag)
-	defer c.releaseHelper(file.ID, state, bot)
-	if bot != nil {
+	defer func() { c.releaseHelper(file.ID, state, bot) }()
+	var botErr error
+	for bot != nil {
 		data, fetchErr := bot.fetchChunkAt(ctx, file, partIndex, chunkSize, loc)
 		if fetchErr == nil {
 			return data, nil
@@ -478,15 +484,35 @@ func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem,
 		if ctx.Err() != nil {
 			return nil, fetchErr
 		}
-		slog.Warn("Falló un bot al descargar un chunk; lo descarga el Userbot", "bot", bot.botUsername, "file", file.FileName, "part", partIndex, "err", fetchErr)
-		data, userErr := c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
-		if userErr != nil {
-			return nil, fmt.Errorf("descarga con el bot (%v) y con el Userbot (%w)", fetchErr, userErr)
+		botErr = fetchErr
+		bot.pauseHelper(c.cfg.BotHelperErrorPause)
+		failed := bot
+		// Se cambia la reserva al siguiente bot bajo el mismo lock: el defer
+		// libera siempre el último bot reservado.
+		bot, loc = c.retryHelper(file, state, failed)
+		next := "el Userbot"
+		if bot != nil {
+			next = bot.botUsername
 		}
-		return data, nil
+		slog.Warn("Falló un bot al descargar un chunk; se pausa y lo descarga otro", "bot", failed.botUsername, "pausa", c.cfg.BotHelperErrorPause, "siguiente", next, "file", file.FileName, "part", partIndex, "err", fetchErr)
 	}
 	c.noteUserRead(file)
-	return c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
+	data, userErr := c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
+	if userErr != nil && botErr != nil {
+		return nil, fmt.Errorf("descarga con bots (%v) y con el Userbot (%w)", botErr, userErr)
+	}
+	return data, userErr
+}
+
+// pauseHelper deja de asignar chunks y ficheros al bot durante d
+// (BOT_HELPER_ERROR_PAUSE_SECONDS del Userbot).
+func (c *Client) pauseHelper(d time.Duration) {
+	c.helperPausedUntil.Store(time.Now().Add(d).UnixNano())
+}
+
+// helperAvailable indica si el bot no está en pausa por un fallo reciente.
+func (c *Client) helperAvailable(now time.Time) bool {
+	return now.UnixNano() >= c.helperPausedUntil.Load()
 }
 
 // pickHelper registra la petición de un chunk de file y decide quién lo
@@ -513,24 +539,42 @@ func (c *Client) pickHelper(file *model.FileItem, tag string) (*helperFileState,
 	if state.chunks <= c.cfg.BotHelperMinChunks {
 		return state, nil, nil
 	}
-	// El bot con copia menos ocupado con este fichero.
+	bot, loc := c.chooseHelper(file, state, false)
+	return state, bot, loc
+}
+
+// retryHelper libera la reserva de failed y elige otro bot para el mismo chunk
+// tras un fallo, sin esperar BOT_HELPER_SCALE_INTERVAL_SECONDS para reenviar.
+func (c *Client) retryHelper(file *model.FileItem, state *helperFileState, failed *Client) (*Client, *helperLocation) {
+	c.helperMu.Lock()
+	defer c.helperMu.Unlock()
+	state.busy[failed]--
+	return c.chooseHelper(file, state, true)
+}
+
+// chooseHelper elige, con helperMu tomado, quién descarga el siguiente chunk de
+// state y reserva el bot elegido (busy). Ignora los bots en pausa. urgent
+// permite reenviar a otro bot sin esperar BOT_HELPER_SCALE_INTERVAL_SECONDS.
+func (c *Client) chooseHelper(file *model.FileItem, state *helperFileState, urgent bool) (*Client, *helperLocation) {
+	now := time.Now()
+	// El bot con copia, disponible, menos ocupado con este fichero.
 	var best *Client
 	for _, bot := range c.helperBots {
-		if _, ok := state.locations[bot]; ok && (best == nil || state.busy[bot] < state.busy[best]) {
+		if _, ok := state.locations[bot]; ok && bot.helperAvailable(now) && (best == nil || state.busy[bot] < state.busy[best]) {
 			best = bot
 		}
 	}
 	if best != nil && state.busy[best] == 0 {
 		state.busy[best]++
-		return state, best, state.locations[best]
+		return best, state.locations[best]
 	}
-	// Ningún bot con copia está libre: se añade el siguiente, si queda alguno.
-	// Salvo para el primero, se espera BOT_HELPER_SCALE_INTERVAL_SECONDS desde
-	// que llegó la última copia, para que una ráfaga corta (precarga, saltos)
-	// no reparta el fichero entre todos los bots.
-	canScale := best == nil || time.Since(state.lastCopyAt) >= c.cfg.BotHelperScaleInterval
+	// Ningún bot con copia está libre: se añade otro, si queda alguno. Salvo
+	// para el primero (o tras un fallo), se espera
+	// BOT_HELPER_SCALE_INTERVAL_SECONDS desde que llegó la última copia, para
+	// que una ráfaga corta (precarga, saltos) no reparta el fichero entre todos.
+	canScale := urgent || best == nil || now.Sub(state.lastCopyAt) >= c.cfg.BotHelperScaleInterval
 	if canScale && !state.forwarding {
-		if bot := c.nextHelperFor(state); bot != nil {
+		if bot := c.nextHelperFor(state, now); bot != nil {
 			state.tried[bot] = struct{}{}
 			state.forwarding = true
 			state.forwardingTo = bot
@@ -538,20 +582,24 @@ func (c *Client) pickHelper(file *model.FileItem, tag string) (*helperFileState,
 			go c.forwardToHelper(file, state, bot)
 		}
 	}
-	if state.forwarding || best == nil {
-		return state, nil, nil // mientras llega la copia, descarga el Userbot
+	if best == nil {
+		return nil, nil // nadie con copia disponible: descarga el Userbot
 	}
-	// Todos los bots tienen copia y están ocupados: el menos ocupado.
+	// Mientras llega una copia nueva descarga el Userbot, salvo que esté en
+	// FLOOD_WAIT: entonces mejor un bot ocupado que una espera segura.
+	if state.forwarding && c.floodGate.Remaining() == 0 {
+		return nil, nil
+	}
 	state.busy[best]++
-	return state, best, state.locations[best]
+	return best, state.locations[best]
 }
 
 // nextHelperFor elige, con helperMu tomado, el bot al que reenviar state: de
-// los que aún no lo han recibido, el que tiene copia de menos ficheros en este
+// los que aún no lo han recibido y no están en pausa, el que tiene copia de menos ficheros en este
 // momento; con empate, por turnos. Así los reenvíos y las descargas se
 // reparten entre todos los bots en lugar de cargar siempre el primero.
 // Devuelve nil si no quedan bots.
-func (c *Client) nextHelperFor(state *helperFileState) *Client {
+func (c *Client) nextHelperFor(state *helperFileState, now time.Time) *Client {
 	n := len(c.helperBots)
 	if n == 0 {
 		return nil
@@ -569,7 +617,7 @@ func (c *Client) nextHelperFor(state *helperFileState) *Client {
 	start := c.helperRotation % n
 	for i := 0; i < n; i++ {
 		bot := c.helperBots[(start+i)%n]
-		if _, done := state.tried[bot]; done {
+		if _, done := state.tried[bot]; done || !bot.helperAvailable(now) {
 			continue
 		}
 		if best == nil || load[bot] < load[best] {
