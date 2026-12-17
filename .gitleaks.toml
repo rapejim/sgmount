@@ -1,0 +1,8 @@
+# Configuración de gitleaks (SGM-022): reglas por defecto más los valores de
+# ejemplo conocidos, que no son secretos.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Valores de ejemplo de TELEGRAM_API_HASH en tests y .env.example"
+regexes = ['''^(0123456789abcdef0123456789abcdef|abcdef0123456789)$''']

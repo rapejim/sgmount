@@ -95,11 +95,11 @@ func writeSessionFile(path, session string, force bool) error {
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName) // no hace nada si el rename ya se hizo
 	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if _, err := tmp.WriteString(session + "\n"); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {

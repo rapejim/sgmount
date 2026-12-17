@@ -71,7 +71,7 @@ const unlimitedV1 = int64(1) << 60
 // o 0 si no hay límite o no se puede leer.
 func containerMemoryLimit() int64 {
 	for _, path := range []string{cgroupV2MemoryMax, cgroupV1MemoryMax} {
-		data, err := os.ReadFile(path)
+		data, err := os.ReadFile(path) // #nosec G304 -- rutas fijas de cgroup
 		if err != nil {
 			continue
 		}

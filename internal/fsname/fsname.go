@@ -154,7 +154,7 @@ func Assign(items []Item, reserved map[string]bool, keepExt bool) []string {
 }
 
 // isBidiControl indica los caracteres de control bidireccional (U+202A-U+202E,
-// U+2066-U+2069, U+200E, U+200F, U+061C), que permiten que "pelicula‮vkm.exe"
+// U+2066-U+2069, U+200E, U+200F, U+061C), que permiten que "pelicula<U+202E>vkm.exe"
 // se vea como "pelicula.exe" invertido.
 func isBidiControl(r rune) bool {
 	switch {

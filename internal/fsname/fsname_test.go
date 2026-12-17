@@ -32,7 +32,7 @@ func TestSanitizeHostileNames(t *testing.T) {
 		{"solo barra", "/", "_"},
 		{"NUL", "a\x00b.mkv", "a_b.mkv"},
 		{"controles", "a\nb\tc\x7f\u0085.mkv", "a_b_c__.mkv"},
-		{"bidi", "peli‮vkm.exe", "peli_vkm.exe"},
+		{"bidi", "peli\u202evkm.exe", "peli_vkm.exe"},
 		{"utf8 inválido", "a\xffb.mkv", "a_b.mkv"},
 		{"punto", ".", "FALLBACK"},
 		{"dos puntos", "..", "FALLBACK"},
