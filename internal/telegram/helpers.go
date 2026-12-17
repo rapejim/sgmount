@@ -48,6 +48,8 @@ type helperFileState struct {
 	// forwarding indica que hay un reenvío en curso (uno a la vez).
 	nextBot    int
 	forwarding bool
+	// lastCopyAt es cuándo recibió su copia el último bot añadido.
+	lastCopyAt time.Time
 	active     int
 	lastUsed   time.Time
 	timer      *time.Timer
@@ -453,8 +455,9 @@ func (c *Client) fetchChunkAt(ctx context.Context, file *model.FileItem, partInd
 //     (ffprobe al analizar la biblioteca) no reenvían nada.
 //  2. Al superarlo, se reenvía al primer bot y, mientras llega la copia, el
 //     chunk lo descarga el Userbot para no hacer esperar a la lectura.
-//  3. Se añade el siguiente bot solo si llega una petición y todos los bots
-//     con copia están ocupados descargando ese fichero.
+//  3. Se añade el siguiente bot solo si llega una petición, todos los bots
+//     con copia están ocupados descargando ese fichero y han pasado
+//     BOT_HELPER_SCALE_INTERVAL_SECONDS desde que llegó la última copia.
 //
 // Los reenvíos corren en segundo plano, de uno en uno por fichero.
 func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem, partIndex, chunkSize int) ([]byte, error) {
@@ -519,7 +522,11 @@ func (c *Client) pickHelper(file *model.FileItem, tag string) (*helperFileState,
 		return state, best, state.locations[best]
 	}
 	// Ningún bot con copia está libre: se añade el siguiente, si queda alguno.
-	if !state.forwarding && state.nextBot < len(c.helperBots) {
+	// Salvo para el primero, se espera BOT_HELPER_SCALE_INTERVAL_SECONDS desde
+	// que llegó la última copia, para que una ráfaga corta (precarga, saltos)
+	// no reparta el fichero entre todos los bots.
+	canScale := best == nil || time.Since(state.lastCopyAt) >= c.cfg.BotHelperScaleInterval
+	if canScale && !state.forwarding && state.nextBot < len(c.helperBots) {
 		bot := c.helperBots[state.nextBot]
 		state.nextBot++
 		state.forwarding = true
@@ -593,6 +600,7 @@ func (c *Client) forwardToHelper(file *model.FileItem, state *helperFileState, b
 		return
 	}
 	state.locations[bot] = loc
+	state.lastCopyAt = time.Now()
 	if c.helperFiles[file.ID] != state {
 		// El estado ya se retiró por inactividad (no debería ocurrir mientras
 		// hay un reenvío en curso): se borra la copia recién creada.

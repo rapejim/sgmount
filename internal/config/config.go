@@ -37,6 +37,9 @@ type Config struct {
 	// BotHelperMinChunks son los chunks de un fichero que descarga el Userbot
 	// antes de reenviarlo a los bots ayudantes.
 	BotHelperMinChunks int
+	// BotHelperScaleInterval es la espera mínima, por fichero, entre añadir un
+	// bot ayudante y el siguiente.
+	BotHelperScaleInterval time.Duration
 
 	// Filtros y Exclusiones
 	ExcludeTopicIDs   map[int]bool
@@ -104,6 +107,7 @@ func LoadFromEnv() (*Config, error) {
 	}
 	cfg.BotHelperIdleTimeout = time.Duration(cfg.intEnv("BOT_HELPER_IDLE_TIMEOUT_MINUTES", 15, 1, 1440)) * time.Minute
 	cfg.BotHelperMinChunks = cfg.intEnv("BOT_HELPER_MIN_CHUNKS", 16, 0, 1024)
+	cfg.BotHelperScaleInterval = time.Duration(cfg.intEnv("BOT_HELPER_SCALE_INTERVAL_SECONDS", 15, 0, 600)) * time.Second
 	// Un tope de 0 es válido: la lectura falla en el acto ante cualquier FLOOD_WAIT.
 	cfg.ReadFloodWaitMax = time.Duration(cfg.intEnv("READ_FLOOD_WAIT_MAX_SECONDS", int(DefaultReadFloodWaitMax/time.Second), 0, 3600)) * time.Second
 	cfg.SyncFloodWaitMax = time.Duration(cfg.intEnv("SYNC_FLOOD_WAIT_MAX_SECONDS", int(DefaultSyncFloodWaitMax/time.Second), 0, 86400)) * time.Second
