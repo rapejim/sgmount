@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"sort"
 	"sync"
@@ -125,7 +126,8 @@ func (f *fakeHelperAPI) Invoke(ctx context.Context, input bin.Encoder, output bi
 // Incluye antes un mensaje saliente de otro chat para comprobar que no se toma.
 func (f *fakeHelperAPI) sentCopyUpdates(req *tg.MessagesSendMediaRequest) tg.UpdatesClass {
 	other := f.add(&tg.Message{Out: true, PeerID: &tg.PeerUser{UserID: testOtherUserID}, Message: "mensaje personal"})
-	copyMsg := f.add(&tg.Message{Out: true, PeerID: &tg.PeerUser{UserID: testBotUserID}, Message: req.Message})
+	botID := req.Peer.(*tg.InputPeerUser).UserID
+	copyMsg := f.add(&tg.Message{Out: true, PeerID: &tg.PeerUser{UserID: botID}, Message: req.Message})
 	return &tg.Updates{Updates: []tg.UpdateClass{
 		&tg.UpdateNewMessage{Message: other},
 		&tg.UpdateMessageID{ID: copyMsg.ID, RandomID: req.RandomID},
@@ -235,75 +237,171 @@ func TestCleanStaleHelperMessagesOnlyDeletesOwnCopies(t *testing.T) {
 
 var helperTestFile = &model.FileItem{ID: 42, MessageID: 7, FileName: "pelicula.mkv", FileSize: 4096}
 
-// Tras cancelar prepareHelperCopies mientras espera la confirmación del bot, la
-// copia enviada se borra y el estado no queda en caché con el error.
-func TestPrepareHelperCopiesCancelledCleansCopiesAndDoesNotCacheError(t *testing.T) {
-	api := newFakeHelperAPI()
-	client, bot := newHelperTestClient(api)
-	ctx, cancel := context.WithCancel(context.Background())
+// newMultiBotClient crea un cliente con n bots ayudantes cuyos envíos llegan:
+// cada copia se entrega al bot de su chat como haría su cliente real.
+func newMultiBotClient(api *fakeHelperAPI, n, minChunks int) (*Client, []*Client, func() int) {
+	client := NewClient(&config.Config{ChatID: -100123, BotHelperIdleTimeout: time.Hour, BotHelperMinChunks: minChunks})
+	client.rawAPI = tg.NewClient(api)
+	byPeer := make(map[int64]*Client)
+	for i := 0; i < n; i++ {
+		bot := NewClient(&config.Config{})
+		bot.botUsername = fmt.Sprintf("ayudante%d_bot", i+1)
+		bot.helperPeer = &tg.InputPeerUser{UserID: int64(testBotUserID + 10*i), AccessHash: 1}
+		byPeer[int64(testBotUserID+10*i)] = bot
+		client.helperBots = append(client.helperBots, bot)
+	}
+	client.botHelpers = true
+	var sendsMu sync.Mutex
+	sends := 0
 	api.onSendMedia = func(_ context.Context, req *tg.MessagesSendMediaRequest) (tg.UpdatesClass, error) {
-		defer cancel() // la lectura se cancela justo tras el envío
-		return api.sentCopyUpdates(req), nil
-	}
-
-	if _, err := client.prepareHelperCopies(ctx, helperTestFile); !errors.Is(err, context.Canceled) {
-		t.Fatalf("prepareHelperCopies() error = %v, se esperaba context.Canceled", err)
-	}
-	client.helperCleanupWG.Wait()
-
-	deleted := api.deletedIDs()
-	if len(deleted) != 1 {
-		t.Fatalf("IDs borrados = %v, se esperaba exactamente la copia enviada", deleted)
-	}
-	if msg := api.messages; len(msg) != 1 {
-		t.Fatalf("quedan %d mensajes, se esperaba solo el del otro chat", len(msg))
-	}
-	for _, msg := range api.messages {
-		if p := msg.PeerID.(*tg.PeerUser); p.UserID != testOtherUserID {
-			t.Fatalf("quedó un mensaje en el chat del ayudante: %+v", msg)
-		}
-	}
-	client.helperMu.Lock()
-	cached, waiters := len(client.helperFiles), len(client.helperWaiters)
-	client.helperMu.Unlock()
-	if cached != 0 || waiters != 0 {
-		t.Fatalf("helperFiles=%d helperWaiters=%d tras la cancelación; se esperaban 0", cached, waiters)
-	}
-
-	// Un intento posterior prepara de nuevo en lugar de heredar el error.
-	api.onSendMedia = func(_ context.Context, req *tg.MessagesSendMediaRequest) (tg.UpdatesClass, error) {
+		sendsMu.Lock()
+		sends++
+		sendsMu.Unlock()
 		updates := api.sentCopyUpdates(req)
+		bot := byPeer[req.Peer.(*tg.InputPeerUser).UserID]
 		go client.routeHelperIncoming(helperIncoming{bot: bot, message: &tg.Message{ID: 1, Message: req.Message, Media: &tg.MessageMediaDocument{Document: &tg.Document{ID: 99, AccessHash: 2}}}})
 		return updates, nil
 	}
-	state, err := client.prepareHelperCopies(context.Background(), helperTestFile)
-	if err != nil || state == nil || state.locations[bot] == nil {
-		t.Fatalf("segundo prepareHelperCopies() = (%v, %v), se esperaba una copia preparada", state, err)
+	return client, client.helperBots, func() int {
+		sendsMu.Lock()
+		defer sendsMu.Unlock()
+		return sends
 	}
-	client.helperMu.Lock()
-	state.timer.Stop()
-	client.helperMu.Unlock()
 }
 
-// Si el envío se cancela sin que se conozca el ID de la copia, la limpieza la
-// busca por su etiqueta exacta en el chat del ayudante y no toca nada más.
-func TestPrepareHelperCopiesCancelledWithUnknownIDCleansByTag(t *testing.T) {
+// stopHelperTimers detiene los temporizadores de limpieza al acabar un test.
+func stopHelperTimers(client *Client) {
+	client.helperMu.Lock()
+	defer client.helperMu.Unlock()
+	for _, state := range client.helperFiles {
+		if state.timer != nil {
+			state.timer.Stop()
+		}
+	}
+}
+
+// pick llama a pickHelper y devuelve el bot elegido y cómo liberarlo.
+func pick(client *Client) (*Client, func()) {
+	tag, _ := client.helperTag(helperTestFile)
+	state, bot, _ := client.pickHelper(helperTestFile, tag)
+	return bot, func() { client.releaseHelper(helperTestFile.ID, state, bot) }
+}
+
+// Las lecturas cortas (por debajo de BOT_HELPER_MIN_CHUNKS) las descarga el
+// Userbot y no reenvían el fichero a ningún bot.
+func TestHelperBelowMinChunksUsesUserbot(t *testing.T) {
+	api := newFakeHelperAPI()
+	client, _, sends := newMultiBotClient(api, 3, 4)
+	defer stopHelperTimers(client)
+	for i := 0; i < 4; i++ {
+		bot, release := pick(client)
+		release()
+		if bot != nil {
+			t.Fatalf("chunk %d: lo descarga %s, se esperaba el Userbot", i+1, bot.botUsername)
+		}
+	}
+	client.helperForwardWG.Wait()
+	if n := sends(); n != 0 {
+		t.Fatalf("reenvíos = %d por debajo del mínimo, se esperaban 0", n)
+	}
+	// El siguiente chunk supera el mínimo: se reenvía solo al primer bot.
+	if bot, release := pick(client); bot != nil {
+		t.Fatalf("mientras llega la copia debe descargar el Userbot, no %s", bot.botUsername)
+	} else {
+		release()
+	}
+	client.helperForwardWG.Wait()
+	if n := sends(); n != 1 {
+		t.Fatalf("reenvíos = %d al superar el mínimo, se esperaba 1", n)
+	}
+}
+
+// Una lectura secuencial (un chunk detrás de otro) usa un único bot: el resto
+// no recibe el fichero.
+func TestHelperSequentialUsesOneBot(t *testing.T) {
+	api := newFakeHelperAPI()
+	client, bots, sends := newMultiBotClient(api, 3, 0)
+	defer stopHelperTimers(client)
+	_, release := pick(client)
+	release()
+	client.helperForwardWG.Wait()
+	for i := 0; i < 50; i++ {
+		bot, release := pick(client)
+		release()
+		if bot != bots[0] {
+			t.Fatalf("chunk %d: lo descarga %v, se esperaba el primer bot", i, bot)
+		}
+	}
+	client.helperForwardWG.Wait()
+	if n := sends(); n != 1 {
+		t.Fatalf("reenvíos = %d con lectura secuencial, se esperaba 1", n)
+	}
+}
+
+// Se añade otro bot solo cuando todos los que tienen copia están ocupados con
+// el fichero, y de uno en uno.
+func TestHelperAddsBotsOnlyWhenBusy(t *testing.T) {
+	api := newFakeHelperAPI()
+	client, bots, sends := newMultiBotClient(api, 3, 0)
+	defer stopHelperTimers(client)
+	var releases []func()
+	hold := func(want *Client) {
+		t.Helper()
+		bot, release := pick(client)
+		releases = append(releases, release)
+		if bot != want {
+			t.Fatalf("lo descarga %v, se esperaba %v", bot, want)
+		}
+	}
+	hold(nil) // reenvío al bot 1; descarga el Userbot
+	client.helperForwardWG.Wait()
+	hold(bots[0]) // bot 1 ocupado
+	hold(nil)     // todos ocupados: reenvío al bot 2; descarga el Userbot
+	client.helperForwardWG.Wait()
+	if n := sends(); n != 2 {
+		t.Fatalf("reenvíos = %d, se esperaban 2", n)
+	}
+	hold(bots[1]) // bot 2 libre
+	hold(nil)     // todos ocupados: reenvío al bot 3
+	client.helperForwardWG.Wait()
+	hold(bots[2])
+	// Los tres tienen copia y están ocupados: el menos ocupado, sin reenviar.
+	bot, release := pick(client)
+	releases = append(releases, release)
+	if bot == nil {
+		t.Fatal("con todos los bots con copia debe descargar uno de ellos")
+	}
+	client.helperForwardWG.Wait()
+	if n := sends(); n != 3 {
+		t.Fatalf("reenvíos = %d, se esperaban 3 (uno por bot)", n)
+	}
+	for _, r := range releases {
+		r()
+	}
+}
+
+// Si el reenvío falla sin que se conozca el ID de la copia, se busca por su
+// etiqueta exacta en el chat del ayudante y se borra en el acto, sin tocar
+// nada más. Ese bot no se vuelve a usar para el fichero.
+func TestHelperForwardFailureCleansByTag(t *testing.T) {
 	api := newFakeHelperAPI()
 	client, _ := newHelperTestClient(api)
+	defer stopHelperTimers(client)
 	personal := api.add(&tg.Message{Out: true, PeerID: &tg.PeerUser{UserID: testBotUserID}, Message: "nota personal"})
 	otherCopy := api.add(&tg.Message{Out: true, PeerID: &tg.PeerUser{UserID: testBotUserID}, Message: "sgm1_de_otro_fichero"})
-	ctx, cancel := context.WithCancel(context.Background())
 	var copyID int
 	api.onSendMedia = func(_ context.Context, req *tg.MessagesSendMediaRequest) (tg.UpdatesClass, error) {
-		// Telegram recibió la copia, pero la respuesta se pierde con la cancelación.
+		// Telegram recibió la copia, pero la respuesta se pierde.
 		copyID = api.add(&tg.Message{Out: true, PeerID: &tg.PeerUser{UserID: testBotUserID}, Message: req.Message}).ID
-		cancel()
-		return nil, context.Canceled
+		return nil, errors.New("conexión perdida")
 	}
 
-	if _, err := client.prepareHelperCopies(ctx, helperTestFile); !errors.Is(err, context.Canceled) {
-		t.Fatalf("prepareHelperCopies() error = %v, se esperaba context.Canceled", err)
+	bot, release := pick(client)
+	release()
+	if bot != nil {
+		t.Fatalf("mientras se reenvía debe descargar el Userbot, no %s", bot.botUsername)
 	}
+	client.helperForwardWG.Wait()
 	client.helperCleanupWG.Wait()
 
 	if got := api.deletedIDs(); !reflect.DeepEqual(got, []int{copyID}) {
@@ -314,85 +412,39 @@ func TestPrepareHelperCopiesCancelledWithUnknownIDCleansByTag(t *testing.T) {
 			t.Fatalf("se borró el mensaje %d, que no es la copia de este fichero", id)
 		}
 	}
-}
-
-// Una lectura que esperaba la preparación de otra que se cancela la reintenta
-// con su propio contexto en lugar de recibir el error de cancelación.
-func TestPrepareHelperCopiesWaiterRetriesAfterOtherCancellation(t *testing.T) {
-	api := newFakeHelperAPI()
-	client, bot := newHelperTestClient(api)
-	firstCtx, cancelFirst := context.WithCancel(context.Background())
-	sends := make(chan struct{}, 4)
-	release := make(chan struct{})
-	call := 0
-	var callMu sync.Mutex
-	api.onSendMedia = func(_ context.Context, req *tg.MessagesSendMediaRequest) (tg.UpdatesClass, error) {
-		callMu.Lock()
-		call++
-		n := call
-		callMu.Unlock()
-		updates := api.sentCopyUpdates(req)
-		sends <- struct{}{}
-		if n == 1 {
-			<-release
-			cancelFirst()
-			return updates, nil
-		}
-		go client.routeHelperIncoming(helperIncoming{bot: bot, message: &tg.Message{ID: 1, Message: req.Message, Media: &tg.MessageMediaDocument{Document: &tg.Document{ID: 99, AccessHash: 2}}}})
-		return updates, nil
+	client.helperMu.Lock()
+	waiters := len(client.helperWaiters)
+	client.helperMu.Unlock()
+	if waiters != 0 {
+		t.Fatalf("helperWaiters=%d tras el fallo; se esperaba 0", waiters)
 	}
-
-	firstErr := make(chan error, 1)
-	go func() {
-		_, err := client.prepareHelperCopies(firstCtx, helperTestFile)
-		firstErr <- err
-	}()
-	<-sends // la primera preparación está en curso
-
-	type result struct {
-		state *helperFileState
-		err   error
+	// No quedan bots a los que reenviar: sigue el Userbot.
+	if bot, release := pick(client); bot != nil {
+		t.Fatalf("tras fallar el único bot debe descargar el Userbot, no %s", bot.botUsername)
+	} else {
+		release()
 	}
-	second := make(chan result, 1)
-	go func() {
-		state, err := client.prepareHelperCopies(context.Background(), helperTestFile)
-		second <- result{state, err}
-	}()
-	time.Sleep(50 * time.Millisecond) // deja que la segunda lectura espere a la primera
-	close(release)
-
-	if err := <-firstErr; !errors.Is(err, context.Canceled) {
-		t.Fatalf("primera preparación: error = %v, se esperaba context.Canceled", err)
-	}
-	select {
-	case got := <-second:
-		if got.err != nil || got.state == nil || got.state.locations[bot] == nil {
-			t.Fatalf("segunda preparación = (%v, %v), se esperaba una copia preparada", got.state, got.err)
-		}
-		client.helperMu.Lock()
-		got.state.timer.Stop()
-		client.helperMu.Unlock()
-	case <-time.After(5 * time.Second):
-		t.Fatal("la segunda preparación no terminó")
-	}
-	client.helperCleanupWG.Wait()
+	client.helperForwardWG.Wait()
 }
 
 // La limpieza por inactividad también verifica antes de borrar.
 func TestIdleHelperCleanupDeletesVerifiedCopies(t *testing.T) {
 	api := newFakeHelperAPI()
-	client, bot := newHelperTestClient(api)
-	client.cfg.BotHelperIdleTimeout = 10 * time.Millisecond
-	api.onSendMedia = func(_ context.Context, req *tg.MessagesSendMediaRequest) (tg.UpdatesClass, error) {
-		updates := api.sentCopyUpdates(req)
-		go client.routeHelperIncoming(helperIncoming{bot: bot, message: &tg.Message{ID: 1, Message: req.Message, Media: &tg.MessageMediaDocument{Document: &tg.Document{ID: 99, AccessHash: 2}}}})
-		return updates, nil
+	client, bots, _ := newMultiBotClient(api, 1, 0)
+	client.cfg.BotHelperIdleTimeout = 20 * time.Millisecond
+	_, release := pick(client)
+	release()
+	client.helperForwardWG.Wait()
+	client.helperMu.Lock()
+	state := client.helperFiles[helperTestFile.ID]
+	var copyID int
+	if state != nil {
+		copyID = state.messageID[bots[0]]
 	}
-	state, err := client.prepareHelperCopies(context.Background(), helperTestFile)
-	if err != nil {
-		t.Fatalf("prepareHelperCopies() error = %v", err)
+	client.helperMu.Unlock()
+	if copyID == 0 {
+		t.Fatal("el bot no recibió la copia")
 	}
-	copyID := state.messageID[bot]
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -410,5 +462,31 @@ func TestIdleHelperCleanupDeletesVerifiedCopies(t *testing.T) {
 	client.helperCleanupWG.Wait()
 	if got := api.deletedIDs(); !reflect.DeepEqual(got, []int{copyID}) {
 		t.Fatalf("IDs borrados = %v, se esperaba solo la copia %d", got, copyID)
+	}
+}
+
+// Mientras hay un reenvío en curso no se lanza otro: las peticiones que llegan
+// entretanto las descarga el Userbot.
+func TestHelperOneForwardAtATime(t *testing.T) {
+	api := newFakeHelperAPI()
+	client, _, sends := newMultiBotClient(api, 3, 0)
+	defer stopHelperTimers(client)
+	unblock := make(chan struct{})
+	deliver := api.onSendMedia
+	api.onSendMedia = func(ctx context.Context, req *tg.MessagesSendMediaRequest) (tg.UpdatesClass, error) {
+		<-unblock
+		return deliver(ctx, req)
+	}
+	for i := 0; i < 5; i++ {
+		bot, release := pick(client)
+		release()
+		if bot != nil {
+			t.Fatalf("petición %d: lo descarga %s, se esperaba el Userbot", i+1, bot.botUsername)
+		}
+	}
+	close(unblock)
+	client.helperForwardWG.Wait()
+	if n := sends(); n != 1 {
+		t.Fatalf("reenvíos = %d, se esperaba 1", n)
 	}
 }

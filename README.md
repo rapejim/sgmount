@@ -60,6 +60,7 @@ nano .env
 | `TELEGRAM_STRING_SESSION` | *Alternativa* | Sesión de usuario en una variable de entorno. Funciona, pero es visible con `docker inspect` y se registra un aviso recomendando el fichero. |
 | `TELEGRAM_BOT_TOKENS_FILE` | *Opcional* | Ruta a un fichero con los tokens de bots ayudantes, separados por comas o uno por línea. Tiene precedencia sobre `TELEGRAM_BOT_TOKENS`. |
 | `TELEGRAM_BOT_TOKENS` | *Opcional* | Tokens de bots ayudantes separados por comas (alternativa menos segura al fichero). El Userbot les envía copias privadas para repartir descargas de chunks. |
+| `BOT_HELPER_MIN_CHUNKS` | `16` | Chunks de un fichero que descarga el Userbot antes de reenviarlo a los bots ayudantes (0–1024). Las lecturas cortas, como las de Plex al analizar la biblioteca, no reenvían nada. Al superarlo, el fichero se reenvía solo al primer bot, y se añade el siguiente únicamente cuando todos los bots con copia están ocupados con ese fichero. Con `0` se reenvía al primer bot desde el primer chunk. |
 | `BOT_HELPER_IDLE_TIMEOUT_MINUTES` | `15` | Minutos sin solicitudes de chunks antes de eliminar las copias de los chats privados con ayudantes (1–1440). |
 | `TELEGRAM_CHAT_ID` | *(Requerido)* | ID del supergrupo / foro de Telegram (ej: `-1001234567890`). |
 | `EXCLUDE_TOPIC_IDS` | *Vacío* | IDs numéricos de temas a excluir separados por comas (ej: `1,2`). |

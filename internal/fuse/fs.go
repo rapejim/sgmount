@@ -28,7 +28,7 @@ type RootNode struct {
 	chunkSize           int
 	prefetchChunks      int
 	fetcher             stream.ChunkFetcherFunc
-	prefetchParallelism func() int
+	prefetchParallelism func(*model.FileItem) int
 	movieMode           bool
 	modes               Modes
 	limiter             *stream.Limiter
@@ -60,9 +60,9 @@ func NewRootNode(
 	prefetchChunks int,
 	fetcher stream.ChunkFetcherFunc,
 	movieMode bool,
-	parallelism ...func() int,
+	parallelism ...func(*model.FileItem) int,
 ) *RootNode {
-	var getParallelism func() int
+	var getParallelism func(*model.FileItem) int
 	if len(parallelism) > 0 {
 		getParallelism = parallelism[0]
 	}
@@ -189,7 +189,7 @@ type TopicNode struct {
 	chunkSize           int
 	prefetchChunks      int
 	fetcher             stream.ChunkFetcherFunc
-	prefetchParallelism func() int
+	prefetchParallelism func(*model.FileItem) int
 	modes               Modes
 	limiter             *stream.Limiter
 }
@@ -264,7 +264,7 @@ type FileNode struct {
 	prefetchChunks      int
 	chunkCache          *cache.MemoryChunkCache
 	fetcher             stream.ChunkFetcherFunc
-	prefetchParallelism func() int
+	prefetchParallelism func(*model.FileItem) int
 	modes               Modes
 	limiter             *stream.Limiter
 
@@ -296,13 +296,23 @@ func (fn *FileNode) Open(ctx context.Context, flags uint32) (gofuse.FileHandle, 
 			fn.prefetchChunks,
 			fn.chunkCache,
 			fn.fetcher,
-			fn.prefetchParallelism,
+			fn.fileParallelism(),
 		)
 		fn.reader.SetLimiter(fn.limiter)
 	}
 	fn.readerMu.Unlock()
 
 	return &FileHandle{reader: fn.reader, access: &stream.Access{}}, fuse.FOPEN_KEEP_CACHE, 0
+}
+
+// fileParallelism adapta prefetchParallelism, que depende del fichero (bots
+// con copia de este fichero), a la firma que espera stream.
+func (fn *FileNode) fileParallelism() func() int {
+	if fn.prefetchParallelism == nil {
+		return nil
+	}
+	file := fn.file
+	return func() int { return fn.prefetchParallelism(file) }
 }
 
 // FileHandle maneja las llamadas de lectura Read() desde el kernel de Linux.
