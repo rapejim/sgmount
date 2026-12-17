@@ -22,6 +22,10 @@ type ChunkFetcherFunc func(ctx context.Context, file *model.FileItem, partIndex 
 // líder terminó sin resultado (p. ej. porque el fetcher entró en pánico).
 var errFetchAborted = errors.New("descarga de chunk abortada")
 
+// errBadChunkLen indica un chunk cuya longitud no coincide con la esperada
+// según el tamaño del fichero (SGM-017). No se guarda en caché.
+var errBadChunkLen = errors.New("chunk de longitud inesperada")
+
 // inFlightChunk es una descarga compartida. data y err se escriben antes de
 // cerrar done, por lo que los seguidores pueden leerlos tras observar el cierre.
 type inFlightChunk struct {
@@ -127,7 +131,9 @@ func (r *FileReader) ReadAtContext(ctx context.Context, p []byte, offset int64) 
 		inChunkOffset := (offset + int64(totalRead)) - chunkStartOffset
 
 		if inChunkOffset < 0 || inChunkOffset >= int64(len(chunkData)) {
-			break
+			// No debería ocurrir: fetchAndStore valida la longitud. Una lectura
+			// parcial sin error daría un vídeo truncado (SGM-017).
+			return totalRead, fmt.Errorf("chunk %d: %w (%d bytes)", chunkIdx, errBadChunkLen, len(chunkData))
 		}
 
 		availableInChunk := int64(len(chunkData)) - inChunkOffset
@@ -238,6 +244,12 @@ func (r *FileReader) fetchAndStore(ctx context.Context, partIndex int, flight *i
 	if err != nil {
 		flight.err = err
 		slog.Debug("Fallo al descargar chunk", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "duration", time.Since(started), "err", err)
+		return nil, err
+	}
+	if want := r.file.ChunkLen(partIndex, r.chunkSize); len(data) != want {
+		err := fmt.Errorf("chunk %d: %w: %d bytes, se esperaban %d", partIndex, errBadChunkLen, len(data), want)
+		flight.err = err
+		slog.Warn("Chunk con longitud inesperada; no se guarda en caché", "file_name", r.file.FileName, "part_index", partIndex, "err", err)
 		return nil, err
 	}
 	flight.data = data

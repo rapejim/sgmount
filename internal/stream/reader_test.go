@@ -26,8 +26,8 @@ func TestFileReaderChunkBoundary(t *testing.T) {
 	mockFetcher := func(ctx context.Context, f *model.FileItem, partIndex int, size int) ([]byte, error) {
 		atomic.AddInt32(&fetchCount, 1)
 		// Llenar chunk con bytes calculados según el índice
-		chunk := make([]byte, size)
-		for i := 0; i < size; i++ {
+		chunk := make([]byte, f.ChunkLen(partIndex, size)) // el último es más corto, como en Telegram
+		for i := range chunk {
 			chunk[i] = byte((partIndex*size + i) % 256)
 		}
 		return chunk, nil
