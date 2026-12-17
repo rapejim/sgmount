@@ -634,7 +634,7 @@ func TestHelperRetryForwardsImmediately(t *testing.T) {
 		t.Fatalf("lo descarga %v, se esperaba el bot con copia", bot)
 	}
 	owner.pauseHelper(time.Hour) // falla la descarga
-	next, _ := client.retryHelper(helperTestFile, state, owner)
+	next, _ := client.retryHelper(helperTestFile, state, owner, true)
 	if next != nil {
 		t.Fatalf("sin otro bot con copia debe descargar el Userbot, no %s", next.botUsername)
 	}

@@ -11,9 +11,11 @@ import (
 //
 // Las lecturas en primer plano esperan un hueco libre (o a que se cancele su
 // contexto). La precarga es solo una optimización: nunca espera y siempre deja
-// al menos un hueco libre para las lecturas, de modo que un escaneo de la
-// biblioteca no puede bloquear la reproducción. También limita cuántos ficheros
-// precargan a la vez (una goroutine de precarga por fichero como máximo).
+// libre una cuarta parte de los huecos (al menos uno) para las lecturas, de
+// modo que ni un escaneo de la biblioteca ni varias reproducciones precargando
+// a la vez bloquean una lectura (p. ej. tras un salto). También limita cuántos
+// ficheros precargan a la vez (una goroutine de precarga por fichero como
+// máximo) y reparte entre ellos los huecos de precarga (prefetchWorkers).
 //
 // Un *Limiter nil no limita nada (útil en tests).
 type Limiter struct {
@@ -61,9 +63,9 @@ func (l *Limiter) acquire(ctx context.Context, prefetch bool) (bool, error) {
 		return true, nil
 	}
 	if prefetch {
-		// Se deja siempre un hueco libre para las lecturas. La comprobación y
+		// Se dejan siempre huecos libres para las lecturas. La comprobación y
 		// el envío no son atómicos, pero el canal nunca supera su capacidad.
-		if len(l.slots) >= cap(l.slots)-1 {
+		if len(l.slots) >= cap(l.slots)-l.readReserve() {
 			l.stats.skipped.Add(1)
 			return false, nil
 		}
@@ -81,6 +83,36 @@ func (l *Limiter) acquire(ctx context.Context, prefetch bool) (bool, error) {
 	case <-ctx.Done():
 		return false, ctx.Err()
 	}
+}
+
+// readReserve es cuántos huecos no puede ocupar la precarga: la cuarta parte,
+// y al menos uno.
+func (l *Limiter) readReserve() int {
+	if reserve := cap(l.slots) / 4; reserve > 1 {
+		return reserve
+	}
+	return 1
+}
+
+// prefetchWorkers acota a want las descargas paralelas de precarga de un
+// fichero para repartir los huecos de precarga entre los ficheros que precargan
+// a la vez: con varias reproducciones, ninguna acapara los huecos.
+func (l *Limiter) prefetchWorkers(want int) int {
+	if l == nil || want <= 1 {
+		return want
+	}
+	active := l.prefetches.Load()
+	if active < 1 {
+		active = 1
+	}
+	share := int64(cap(l.slots)-l.readReserve()) / active
+	if share < 1 {
+		share = 1
+	}
+	if int64(want) > share {
+		return int(share)
+	}
+	return want
 }
 
 // release libera un hueco reservado con acquire.

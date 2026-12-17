@@ -41,7 +41,8 @@ type Config struct {
 	// bot ayudante y el siguiente.
 	BotHelperScaleInterval time.Duration
 	// BotHelperErrorPause es cuánto se deja de usar un bot ayudante tras un
-	// fallo al descargar (p. ej. "-503: Timeout").
+	// fallo al descargar. No se aplica a los errores temporales de Telegram
+	// con una parte ("-503: Timeout") ni a FLOOD_WAIT.
 	BotHelperErrorPause time.Duration
 
 	// Filtros y Exclusiones
