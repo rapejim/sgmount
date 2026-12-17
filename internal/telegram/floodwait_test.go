@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"sync"
@@ -74,7 +75,7 @@ func TestFetchChunkFailsFastWhenFloodWaitExceedsReadLimit(t *testing.T) {
 }
 
 func TestFetchChunkWaitsFloodWaitWithinReadLimit(t *testing.T) {
-	want := []byte("datos")
+	want := bytes.Repeat([]byte("d"), 1024) // un chunk completo de testFile
 	invoker := &fakeUploadInvoker{respond: func(_ context.Context, call int) ([]byte, error) {
 		if call == 1 {
 			return nil, floodErr("1")
@@ -161,7 +162,7 @@ func TestHelperBotNeverWaitsFloodWait(t *testing.T) {
 // espera; la lectura en primer plano que la seguía no debe heredar ese fallo,
 // sino reintentar como líder y esperar dentro de su propio tope.
 func TestForegroundFollowerRetriesAfterPrefetchSkipsFloodWait(t *testing.T) {
-	want := []byte("datos")
+	want := bytes.Repeat([]byte("d"), 1024) // un chunk completo de testFile
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	invoker := &fakeUploadInvoker{respond: func(_ context.Context, call int) ([]byte, error) {

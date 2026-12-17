@@ -22,6 +22,10 @@ type Config struct {
 	DebugLogs   bool
 	FileUID     uint32
 	FileGID     uint32
+	// Permisos del montaje (SGM-008). Por defecto 0440/0550: solo leen el
+	// propietario (PUID) y el grupo (PGID).
+	FileMode uint32
+	DirMode  uint32
 
 	// Credenciales de Telegram MTProto
 	APIID                int
@@ -74,25 +78,31 @@ func LoadFromEnv() (*Config, error) {
 	cfg := &Config{
 		MountPath:         getEnvOrDefault("MOUNT_PATH", "/mnt/telegram"),
 		CacheDir:          getEnvOrDefault("CACHE_DIR", "/cache"),
-		CacheSizeMB:       getEnvAsInt("CACHE_SIZE_MB", 1024),
-		ContentType:       strings.ToLower(getEnvOrDefault("CONTENT_TYPE", "shows")),
-		DebugLogs:         getEnvAsBool("DEBUG_LOGS", false),
 		APIHash:           strings.TrimSpace(os.Getenv("TELEGRAM_API_HASH")),
 		ExcludeTopicIDs:   make(map[int]bool),
 		ExcludeTopicNames: make(map[string]bool),
 		IncludeExtensions: make(map[string]bool),
-		PrefetchChunks:    getEnvAsInt("PREFETCH_CHUNKS", 8),
-		FileUID:           getEnvAsUint32("PUID", 0),
-		FileGID:           getEnvAsUint32("PGID", 0),
 	}
-	idleMinutes := getEnvAsInt("BOT_HELPER_IDLE_TIMEOUT_MINUTES", 15)
-	if idleMinutes < 1 {
-		idleMinutes = 15
+	// Un valor inválido o fuera de rango usa el valor por defecto y deja un
+	// aviso en el log, en lugar de sustituirse en silencio (SGM-013).
+	cfg.CacheSizeMB = cfg.intEnv("CACHE_SIZE_MB", 1024, 64, 65536)
+	cfg.PrefetchChunks = cfg.intEnv("PREFETCH_CHUNKS", 8, 0, 64)
+	cfg.DebugLogs = cfg.boolEnv("DEBUG_LOGS", false)
+	cfg.FileUID = cfg.uint32Env("PUID")
+	cfg.FileGID = cfg.uint32Env("PGID")
+	cfg.ContentType = strings.ToLower(getEnvOrDefault("CONTENT_TYPE", "shows"))
+	if cfg.ContentType != "shows" && cfg.ContentType != "movies" {
+		cfg.addWarning(fmt.Sprintf("CONTENT_TYPE=%q no es válido (shows o movies); se usa shows", os.Getenv("CONTENT_TYPE")))
+		cfg.ContentType = "shows"
 	}
-	cfg.BotHelperIdleTimeout = time.Duration(idleMinutes) * time.Minute
+	cfg.BotHelperIdleTimeout = time.Duration(cfg.intEnv("BOT_HELPER_IDLE_TIMEOUT_MINUTES", 15, 1, 1440)) * time.Minute
 	// Un tope de 0 es válido: la lectura falla en el acto ante cualquier FLOOD_WAIT.
-	cfg.ReadFloodWaitMax = getEnvAsSeconds("READ_FLOOD_WAIT_MAX_SECONDS", DefaultReadFloodWaitMax)
-	cfg.SyncFloodWaitMax = getEnvAsSeconds("SYNC_FLOOD_WAIT_MAX_SECONDS", DefaultSyncFloodWaitMax)
+	cfg.ReadFloodWaitMax = time.Duration(cfg.intEnv("READ_FLOOD_WAIT_MAX_SECONDS", int(DefaultReadFloodWaitMax/time.Second), 0, 3600)) * time.Second
+	cfg.SyncFloodWaitMax = time.Duration(cfg.intEnv("SYNC_FLOOD_WAIT_MAX_SECONDS", int(DefaultSyncFloodWaitMax/time.Second), 0, 86400)) * time.Second
+
+	if err := cfg.loadModes(); err != nil {
+		return nil, err
+	}
 
 	// Secretos: la sesión da control total de la cuenta de Telegram y los
 	// tokens, de cada bot. Se prefieren desde fichero (SGM-009).
@@ -142,17 +152,14 @@ func LoadFromEnv() (*Config, error) {
 	}
 
 	// 5. Intervalo de Polling
-	pollMin := getEnvAsInt("POLL_INTERVAL_MINUTES", 30)
-	if pollMin < 1 {
-		pollMin = 1
-	}
-	cfg.PollInterval = time.Duration(pollMin) * time.Minute
+	cfg.PollInterval = time.Duration(cfg.intEnv("POLL_INTERVAL_MINUTES", 30, 1, 1440)) * time.Minute
 
 	// 6. Tamaño de Chunks MTProto (por defecto 1024 KB = 1 MB)
-	chunkKB := getEnvAsInt("CHUNK_SIZE_KB", 1024)
-	chunkBytes := chunkKB * 1024
-	if chunkKB <= 0 || chunkBytes > 1024*1024 || (1024*1024)%chunkBytes != 0 {
-		// Telegram requiere límites de hasta 1 MB que dividan exactamente 1 MB.
+	// Telegram exige límites múltiplos de 4 KB, de hasta 1 MB y que dividan
+	// exactamente 1 MB: 4, 8, 16, …, 1024.
+	chunkKB := cfg.intEnv("CHUNK_SIZE_KB", 1024, 4, 1024)
+	if chunkKB%4 != 0 || 1024%chunkKB != 0 {
+		cfg.addWarning(fmt.Sprintf("CHUNK_SIZE_KB=%d no es válido (4, 8, 16, 32, 64, 128, 256, 512 o 1024); se usa 1024", chunkKB))
 		chunkKB = 1024
 	}
 	cfg.ChunkSize = chunkKB * 1024
@@ -161,8 +168,13 @@ func LoadFromEnv() (*Config, error) {
 	if rawIDs := os.Getenv("EXCLUDE_TOPIC_IDS"); rawIDs != "" {
 		for _, part := range strings.Split(rawIDs, ",") {
 			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
 			if id, err := strconv.Atoi(part); err == nil {
 				cfg.ExcludeTopicIDs[id] = true
+			} else {
+				cfg.addWarning(fmt.Sprintf("EXCLUDE_TOPIC_IDS: %q no es un ID de tema válido; se ignora", part))
 			}
 		}
 	}
@@ -212,6 +224,43 @@ func ScrubSecretEnv() {
 	for _, name := range secretEnvVars {
 		_ = os.Unsetenv(name)
 	}
+}
+
+// loadModes lee FILE_MODE y DIR_MODE (octal). Sin definirlas, el montaje
+// solo es legible por PUID y PGID (0440/0550). Si PUID y PGID son 0 (sin
+// configurar), se mantiene la lectura para todos (0444/0555), como antes,
+// para no dejar a Plex sin acceso, y se avisa.
+func (c *Config) loadModes() error {
+	defFile, defDir := uint32(0440), uint32(0550)
+	_, fileSet := os.LookupEnv("FILE_MODE")
+	_, dirSet := os.LookupEnv("DIR_MODE")
+	if c.FileUID == 0 && c.FileGID == 0 && !fileSet && !dirSet {
+		defFile, defDir = 0444, 0555
+		c.addWarning("PUID y PGID son 0: el montaje es legible por cualquier usuario del host. Define PUID/PGID con el usuario de Plex para restringirlo a él (FILE_MODE 0440, DIR_MODE 0550)")
+	}
+	var err error
+	if c.FileMode, err = parseMode("FILE_MODE", defFile); err != nil {
+		return err
+	}
+	if c.DirMode, err = parseMode("DIR_MODE", defDir); err != nil {
+		return err
+	}
+	return nil
+}
+
+// parseMode lee un permiso octal (p. ej. 0440 o 440) de la variable name.
+// Solo admite bits rwx (1–0777; 0 haría que go-fuse publicara 0644): un valor inválido es un error, no se
+// sustituye en silencio.
+func parseMode(name string, fallback uint32) (uint32, error) {
+	val := strings.TrimSpace(os.Getenv(name))
+	if val == "" {
+		return fallback, nil
+	}
+	mode, err := strconv.ParseUint(val, 8, 32)
+	if err != nil || mode == 0 || mode > 0777 {
+		return 0, fmt.Errorf("%s=%q no es un permiso octal válido (p. ej. 0440)", name, val)
+	}
+	return uint32(mode), nil
 }
 
 func (c *Config) addWarning(warning string) {
@@ -299,40 +348,43 @@ func getEnvOrDefault(key, fallback string) string {
 	return fallback
 }
 
-func getEnvAsInt(key string, fallback int) int {
-	if val := strings.TrimSpace(os.Getenv(key)); val != "" {
-		if i, err := strconv.Atoi(val); err == nil {
-			return i
-		}
+// intEnv lee un entero en [min, max]. Ausente usa fallback; inválido o fuera
+// de rango, fallback con un aviso.
+func (c *Config) intEnv(key string, fallback, min, max int) int {
+	val := strings.TrimSpace(os.Getenv(key))
+	if val == "" {
+		return fallback
 	}
-	return fallback
+	i, err := strconv.Atoi(val)
+	if err != nil || i < min || i > max {
+		c.addWarning(fmt.Sprintf("%s=%q no es válido (entero entre %d y %d); se usa %d", key, val, min, max, fallback))
+		return fallback
+	}
+	return i
 }
 
-// getEnvAsSeconds lee una duración en segundos (>= 0). Un valor ausente,
-// inválido o negativo usa fallback.
-func getEnvAsSeconds(key string, fallback time.Duration) time.Duration {
-	if val := strings.TrimSpace(os.Getenv(key)); val != "" {
-		if seconds, err := strconv.Atoi(val); err == nil && seconds >= 0 {
-			return time.Duration(seconds) * time.Second
-		}
+func (c *Config) boolEnv(key string, fallback bool) bool {
+	val := strings.TrimSpace(os.Getenv(key))
+	if val == "" {
+		return fallback
 	}
-	return fallback
+	parsed, err := strconv.ParseBool(val)
+	if err != nil {
+		c.addWarning(fmt.Sprintf("%s=%q no es válido (true o false); se usa %t", key, val, fallback))
+		return fallback
+	}
+	return parsed
 }
 
-func getEnvAsBool(key string, fallback bool) bool {
-	if val := strings.TrimSpace(os.Getenv(key)); val != "" {
-		if parsed, err := strconv.ParseBool(val); err == nil {
-			return parsed
-		}
+func (c *Config) uint32Env(key string) uint32 {
+	val := strings.TrimSpace(os.Getenv(key))
+	if val == "" {
+		return 0
 	}
-	return fallback
-}
-
-func getEnvAsUint32(key string, fallback uint32) uint32 {
-	if val := strings.TrimSpace(os.Getenv(key)); val != "" {
-		if i, err := strconv.ParseUint(val, 10, 32); err == nil {
-			return uint32(i)
-		}
+	i, err := strconv.ParseUint(val, 10, 32)
+	if err != nil {
+		c.addWarning(fmt.Sprintf("%s=%q no es un ID numérico válido; se usa 0", key, val))
+		return 0
 	}
-	return fallback
+	return uint32(i)
 }

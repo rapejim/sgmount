@@ -54,7 +54,6 @@ type Client struct {
 	oldestDateReady  bool
 	helperBots       []*Client
 	botHelpers       bool
-	helperIncoming   chan helperIncoming
 	helperWaiters    map[string]chan helperIncoming
 	helperMu         sync.Mutex
 	helperFiles      map[int64]*helperFileState
@@ -68,8 +67,13 @@ type Client struct {
 	botUsername      string
 	helperCancel     context.CancelFunc
 	onHelperIncoming func(helperIncoming)
-	chunkMu          sync.Mutex
-	chunkFlights     map[chunkRequestKey]*chunkFlight
+	// selfID es el ID de usuario del Userbot. En un bot ayudante es el único
+	// remitente cuyos mensajes se aceptan (SGM-020).
+	selfID       int64
+	userReadMu   sync.Mutex
+	userReads    map[int64]time.Time
+	chunkMu      sync.Mutex
+	chunkFlights map[chunkRequestKey]*chunkFlight
 
 	// floodGate recuerda el FLOOD_WAIT activo de upload.getFile en esta cuenta
 	// para rechazar en el acto las descargas que no puedan esperarlo (SGM-015).
@@ -97,7 +101,7 @@ var errChunkFetchAborted = errors.New("descarga de chunk abortada")
 // NewClient inicializa la conexión con Telegram según la configuración.
 func NewClient(cfg *config.Config) *Client {
 	return &Client{
-		cfg: cfg, helperIncoming: make(chan helperIncoming, 256), helperWaiters: make(map[string]chan helperIncoming), helperFiles: make(map[int64]*helperFileState), chunkFlights: make(map[chunkRequestKey]*chunkFlight),
+		cfg: cfg, helperWaiters: make(map[string]chan helperIncoming), helperFiles: make(map[int64]*helperFileState), chunkFlights: make(map[chunkRequestKey]*chunkFlight),
 	}
 }
 
@@ -306,6 +310,7 @@ func (c *Client) authenticate(ctx context.Context) error {
 			return c.client.Self(ctx)
 		})
 		if err == nil {
+			c.selfID = user.ID
 			slog.Info("Sesión autorizada preexistente activa", "username", user.Username, "user_id", user.ID)
 			return nil
 		}
@@ -323,8 +328,11 @@ func (c *Client) resolvePeer(ctx context.Context) error {
 	if rawID < 0 {
 		strID := fmt.Sprintf("%d", rawID)
 		if strings.HasPrefix(strID, "-100") {
-			strID = strings.TrimPrefix(strID, "-100")
-			fmt.Sscanf(strID, "%d", &channelID)
+			id, err := strconv.ParseInt(strings.TrimPrefix(strID, "-100"), 10, 64)
+			if err != nil || id <= 0 {
+				return fmt.Errorf("TELEGRAM_CHAT_ID %d no es un ID de supergrupo válido", rawID)
+			}
+			channelID = id
 		} else {
 			channelID = -rawID
 		}
@@ -984,8 +992,39 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 			if c.botHelpers {
 				return c.fetchChunkWithHelper(ctx, file, partIndex, chunkSize)
 			}
+			c.noteUserRead(file)
 			return c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
 		})
+	}
+}
+
+// noteUserRead registra en INFO, una vez por fichero, que el Userbot empieza a
+// descargarlo. Vuelve a registrarse si el fichero lleva más de
+// BOT_HELPER_IDLE_TIMEOUT_MINUTES sin descargas (como las copias de los
+// ayudantes, que se borran tras ese tiempo).
+func (c *Client) noteUserRead(file *model.FileItem) {
+	idle := c.cfg.BotHelperIdleTimeout
+	if idle <= 0 {
+		idle = 15 * time.Minute
+	}
+	now := time.Now()
+	c.userReadMu.Lock()
+	if c.userReads == nil {
+		c.userReads = make(map[int64]time.Time)
+	}
+	last, seen := c.userReads[file.ID]
+	c.userReads[file.ID] = now
+	logIt := !seen || now.Sub(last) > idle
+	if logIt {
+		for id, t := range c.userReads {
+			if now.Sub(t) > idle {
+				delete(c.userReads, id)
+			}
+		}
+	}
+	c.userReadMu.Unlock()
+	if logIt {
+		slog.Info("Fichero solicitado: lo descarga el Userbot", "file", file.FileName)
 	}
 }
 

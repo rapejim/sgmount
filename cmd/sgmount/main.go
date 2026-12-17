@@ -108,6 +108,9 @@ func main() {
 		movieMode,
 		tgClient.HelperParallelism,
 	)
+	rootNode.SetModes(fusefs.Modes{File: cfg.FileMode, Dir: cfg.DirMode})
+	slog.Info("Permisos del montaje", "uid", cfg.FileUID, "gid", cfg.FileGID,
+		"file_mode", fmt.Sprintf("%#o", cfg.FileMode), "dir_mode", fmt.Sprintf("%#o", cfg.DirMode))
 	server, err := fusefs.Mount(cfg.MountPath, rootNode, cfg.FileUID, cfg.FileGID)
 	if err != nil {
 		slog.Error("Fallo al montar FUSE", "mount_path", cfg.MountPath, "err", err)

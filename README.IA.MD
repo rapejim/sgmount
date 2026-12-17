@@ -138,6 +138,11 @@ sgmount/
 - Desduplicado (`fsname.Assign`): en cada grupo de nombres iguales tras sanear conserva el nombre la entrada más antigua (menor ID de tema, o menor ID de mensaje en ficheros) y el resto recibe un sufijo con su ID estable: `Título (ID de tema)` y `nombre (ID de mensaje).ext` (si aun así choca, se añade un contador). En la raíz del modo `movies` los ficheros no pueden tomar el nombre de una carpeta de tema. El resultado depende solo del contenido del índice, no del orden de llegada: los nombres son estables entre sincronizaciones y reinicios, y un duplicado nuevo no renombra el que ya estaba en Plex.
 - La auditoría comprobó que no hay *path traversal* hacia el host: estos nombres nunca se usan para construir rutas locales.
 
+### 4.3.1. Permisos del montaje (SGM-008)
+- `Mount` añade `default_permissions`: el kernel aplica propietario y modos. Sin ella (go-fuse no la pone) los modos eran decorativos y `allow_other` dejaba leer a cualquiera.
+- Modos configurables `FILE_MODE`/`DIR_MODE` (octal, 1–0777; `config.parseMode` da error si no son válidos). Por defecto 0440/0550; si `PUID` y `PGID` son 0 y no se definen, 0444/0555 con aviso (compatibilidad).
+- `RootNode.Getattr` pone como propietario de la raíz el UID del proceso (no `PUID`): go-fuse abre `.go-fuse-epoll-hack` en la raíz al montar (`WaitMount`) y con `default_permissions` fallaba con `permission denied` si `PUID` ≠ usuario del proceso. El grupo sigue siendo `PGID`.
+
 ### 4.4. Desmontaje en Caso de Cierre Abrupto (SGM-021)
 - Si el proceso muere sin desmontar, el montaje queda en el host como `Transport endpoint is not connected`. **Docker no arranca un contenedor cuyo bind mount apunta a una ruta así** (`lstat …: transport endpoint is not connected`, comprobado con Docker 29), así que el código del contenedor no llega a ejecutarse: hay que evitar que quede colgado.
 - **Supervisor (`cmd/sgmount/supervisor.go`):** como PID 1, sgmount se relanza a sí mismo como hijo (`SGMOUNT_WORKER=1`), reenvía SIGTERM/SIGINT/SIGHUP y, si el hijo termina dejando `MOUNT_PATH` montado (pánico, OOM, `kill -9` del hijo), lo desmonta con `fusermount3 -u -z` antes de salir. No lee la configuración ni los secretos.

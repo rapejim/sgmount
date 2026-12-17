@@ -15,6 +15,7 @@ import (
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/tg"
+	"golang.org/x/term"
 )
 
 // TerminalAuth implementa los callbacks interactivos para login de usuario por consola.
@@ -28,9 +29,26 @@ func (t *TerminalAuth) Phone(ctx context.Context) (string, error) {
 	return strings.TrimSpace(phone), nil
 }
 
+// Password pide la contraseña 2FA sin mostrarla en pantalla (SGM-010). Si
+// stdin no es una terminal (pipe, contenedor sin -t), la lee como una línea.
 func (t *TerminalAuth) Password(ctx context.Context) (string, error) {
-	fmt.Print("Introduzca su contraseña de verificación en dos pasos (2FA): ")
-	pass, _ := t.reader.ReadString('\n')
+	fmt.Print("Introduzca su contraseña de verificación en dos pasos (2FA, no se mostrará): ")
+	return readPassword(t.reader, os.Stdin)
+}
+
+func readPassword(reader *bufio.Reader, stdin *os.File) (string, error) {
+	if isTerminal(stdin) && reader.Buffered() == 0 {
+		pass, err := term.ReadPassword(int(stdin.Fd()))
+		fmt.Println()
+		if err != nil {
+			return "", fmt.Errorf("lectura de la contraseña 2FA: %w", err)
+		}
+		return strings.TrimSpace(string(pass)), nil
+	}
+	pass, err := reader.ReadString('\n')
+	if err != nil && pass == "" {
+		return "", fmt.Errorf("lectura de la contraseña 2FA: %w", err)
+	}
 	return strings.TrimSpace(pass), nil
 }
 
