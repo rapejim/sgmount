@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gotd/td/session"
@@ -58,7 +57,7 @@ type Client struct {
 	helperMu         sync.Mutex
 	helperFiles      map[int64]*helperFileState
 	helperCleanupWG  sync.WaitGroup
-	helperIndex      atomic.Uint64
+	helperForwardWG  sync.WaitGroup // reenvíos a ayudantes en segundo plano
 	helperSession    []byte
 	helperPeer       tg.InputPeerClass
 	helperHandshake  chan *tg.Message
@@ -1048,15 +1047,18 @@ func (c *Client) leadChunkFlight(key chunkRequestKey, flight *chunkFlight, fetch
 	return data, err
 }
 
-// HelperParallelism lets FUSE pipeline chunks only when multiple helpers are ready.
+// HelperParallelism es cuántos chunks de file puede precargar FUSE en paralelo:
+// uno por bot ayudante con copia de ese fichero (ver fetchChunkWithHelper), o 1.
 // Antes de que el cliente esté listo (o si la sesión terminó) devuelve 1 sin
 // leer botHelpers ni helperBots.
-func (c *Client) HelperParallelism() int {
-	if !c.ready.isReady() {
+func (c *Client) HelperParallelism(file *model.FileItem) int {
+	if !c.ready.isReady() || !c.botHelpers || file == nil {
 		return 1
 	}
-	if !c.botHelpers {
-		return 1
+	c.helperMu.Lock()
+	defer c.helperMu.Unlock()
+	if state := c.helperFiles[file.ID]; state != nil && len(state.locations) > 1 {
+		return len(state.locations)
 	}
-	return len(c.helperBots)
+	return 1
 }

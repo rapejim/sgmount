@@ -34,6 +34,9 @@ type Config struct {
 	StringSession        string
 	ChatID               int64
 	BotHelperIdleTimeout time.Duration
+	// BotHelperMinChunks son los chunks de un fichero que descarga el Userbot
+	// antes de reenviarlo a los bots ayudantes.
+	BotHelperMinChunks int
 
 	// Filtros y Exclusiones
 	ExcludeTopicIDs   map[int]bool
@@ -100,6 +103,7 @@ func LoadFromEnv() (*Config, error) {
 		cfg.ContentType = "shows"
 	}
 	cfg.BotHelperIdleTimeout = time.Duration(cfg.intEnv("BOT_HELPER_IDLE_TIMEOUT_MINUTES", 15, 1, 1440)) * time.Minute
+	cfg.BotHelperMinChunks = cfg.intEnv("BOT_HELPER_MIN_CHUNKS", 16, 0, 1024)
 	// Un tope de 0 es válido: la lectura falla en el acto ante cualquier FLOOD_WAIT.
 	cfg.ReadFloodWaitMax = time.Duration(cfg.intEnv("READ_FLOOD_WAIT_MAX_SECONDS", int(DefaultReadFloodWaitMax/time.Second), 0, 3600)) * time.Second
 	cfg.SyncFloodWaitMax = time.Duration(cfg.intEnv("SYNC_FLOOD_WAIT_MAX_SECONDS", int(DefaultSyncFloodWaitMax/time.Second), 0, 86400)) * time.Second

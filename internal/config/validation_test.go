@@ -24,6 +24,8 @@ func TestValidationWarnings(t *testing.T) {
 		{"CACHE_SIZE_MB", "mucho", func(c *Config) bool { return c.CacheSizeMB == 1024 }, true},
 		{"PREFETCH_CHUNKS", "0", func(c *Config) bool { return c.PrefetchChunks == 0 }, false},
 		{"PREFETCH_CHUNKS", "500", func(c *Config) bool { return c.PrefetchChunks == 8 }, true},
+		{"BOT_HELPER_MIN_CHUNKS", "0", func(c *Config) bool { return c.BotHelperMinChunks == 0 }, false},
+		{"BOT_HELPER_MIN_CHUNKS", "5000", func(c *Config) bool { return c.BotHelperMinChunks == 16 }, true},
 		{"MAX_CONCURRENT_DOWNLOADS", "4", func(c *Config) bool { return c.MaxDownloads == 4 }, false},
 		{"MAX_CONCURRENT_DOWNLOADS", "0", func(c *Config) bool { return c.MaxDownloads == 8 }, true},
 		{"MAX_CONCURRENT_DOWNLOADS", "100", func(c *Config) bool { return c.MaxDownloads == 8 }, true},
