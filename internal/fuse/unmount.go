@@ -98,7 +98,7 @@ func LazyUnmount(path string) error {
 			return fmt.Errorf("no se encontró fusermount3 para desmontar %s: %w", path, err)
 		}
 	}
-	out, err := exec.Command(bin, "-u", "-z", path).CombinedOutput()
+	out, err := exec.Command(bin, "-u", "-z", path).CombinedOutput() // #nosec G204 -- fusermount3 con argumentos separados, sin shell
 	if err != nil {
 		return fmt.Errorf("%s -u -z %s: %w: %s", bin, path, err, strings.TrimSpace(string(out)))
 	}

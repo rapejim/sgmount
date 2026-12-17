@@ -367,7 +367,9 @@ Los títulos de los temas y los nombres de los ficheros se publican **saneados**
 
 ## Integración Continua y Publicación Automática (GitHub Actions)
 
-El workflow [`ci.yml`](.github/workflows/ci.yml) ejecuta en cada push y pull request la comprobación de módulos, el build, los tests y `govulncheck`. Si pasan, publica imágenes multi-arquitectura (`linux/amd64` y `linux/arm64`) en **Docker Hub** y **GitHub Container Registry (ghcr.io)** y envía una notificación a Telegram. Ninguna imagen se publica sin que la CI haya pasado.
+El workflow [`ci.yml`](.github/workflows/ci.yml) ejecuta en cada push y pull request la comprobación de módulos, el build, los tests, `govulncheck`, el análisis estático (`go vet`, `staticcheck`, `gosec`) y la búsqueda de secretos en el historial (`gitleaks`). Si pasan, publica imágenes multi-arquitectura (`linux/amd64` y `linux/arm64`) en **Docker Hub** y **GitHub Container Registry (ghcr.io)** y envía una notificación a Telegram. Ninguna imagen se publica sin que la CI haya pasado.
+
+Los controles de seguridad y cómo informar de una vulnerabilidad están en [`SECURITY.md`](SECURITY.md).
 
 ### Versiones e imágenes publicadas
 

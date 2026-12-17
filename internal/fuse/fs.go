@@ -367,7 +367,9 @@ func Mount(
 	fileUID uint32,
 	fileGID uint32,
 ) (*fuse.Server, error) {
-	if err := os.MkdirAll(mountPoint, 0755); err != nil {
+	// El montaje FUSE tapa este directorio y aplica sus propios permisos; 0755
+	// solo afecta al directorio vacío cuando no está montado.
+	if err := os.MkdirAll(mountPoint, 0755); err != nil { // #nosec G301 -- ver arriba
 		return nil, fmt.Errorf("no se pudo crear el punto de montaje %s: %w", mountPoint, err)
 	}
 

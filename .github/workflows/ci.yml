@@ -29,6 +29,8 @@ jobs:
           # El token de GITHUB_TOKEN no se guarda en .git/config: ningún paso
           # posterior lo necesita y así no queda al alcance de otras acciones (SGM-003).
           persist-credentials: false
+          # Historial completo para buscar secretos en todos los commits (SGM-022).
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -55,6 +57,14 @@ jobs:
       # dependencias o la biblioteca estándar del toolchain (SGM-005).
       - name: Vulnerability check (govulncheck)
         run: make vuln
+
+      # go vet, staticcheck y gosec (SGM-022).
+      - name: Static analysis
+        run: make lint
+
+      # Secretos en todo el historial de git (SGM-022).
+      - name: Secret scan (gitleaks)
+        run: make secrets
   publish:
     needs: ci
     # Cada repositorio publica únicamente en sus propios registries.

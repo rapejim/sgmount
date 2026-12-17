@@ -61,7 +61,7 @@ type Config struct {
 // con la ruta a un fichero que contiene el valor (Docker secrets, Unraid).
 const (
 	EnvStringSession = "TELEGRAM_STRING_SESSION"
-	EnvBotTokens     = "TELEGRAM_BOT_TOKENS"
+	EnvBotTokens     = "TELEGRAM_BOT_TOKENS" // #nosec G101 -- nombre de la variable, no un secreto
 	fileSuffix       = "_FILE"
 )
 
@@ -288,7 +288,7 @@ func loadSecret(name string) (value, warning string, err error) {
 		}
 		return envValue, warning, nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 G703 -- ruta del secreto elegida por el administrador (*_FILE)
 	if err != nil {
 		// El error de os incluye la ruta, nunca el contenido.
 		if errors.Is(err, fs.ErrPermission) {

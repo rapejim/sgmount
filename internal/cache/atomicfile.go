@@ -94,7 +94,7 @@ func writeFileAtomic(path string, data []byte) (err error) {
 }
 
 func syncDir(dir string) error {
-	d, err := os.Open(dir)
+	d, err := os.Open(dir) // #nosec G304 -- directorio de caché (CACHE_DIR)
 	if err != nil {
 		return err
 	}
@@ -108,7 +108,7 @@ func syncDir(dir string) error {
 // readCacheFile lee path con un límite de tamaño. Devuelve os.ErrNotExist si
 // no existe.
 func readCacheFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- fichero dentro de CACHE_DIR
 	if err != nil {
 		return nil, err
 	}

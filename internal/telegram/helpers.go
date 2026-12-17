@@ -203,8 +203,7 @@ func fromUser(message *tg.Message, userID int64) bool {
 
 func helperMessages(updates tg.UpdatesClass) []*tg.Message {
 	var result []*tg.Message
-	var add func(tg.UpdateClass)
-	add = func(update tg.UpdateClass) {
+	add := func(update tg.UpdateClass) {
 		if value, ok := update.(*tg.UpdateNewMessage); ok {
 			if message, ok := value.Message.(*tg.Message); ok {
 				result = append(result, message)
@@ -241,7 +240,7 @@ func (c *Client) checkHelperDM(ctx context.Context, bot *Client) error {
 		}
 	}
 	if botPeer == nil {
-		return fmt.Errorf("Telegram no devolvió el peer de @%s", bot.botUsername)
+		return fmt.Errorf("la respuesta de Telegram no incluye el peer de @%s", bot.botUsername)
 	}
 	bot.helperPeer = botPeer
 	botUserID, _ := helperPeerUserID(botPeer)
@@ -324,7 +323,7 @@ func (c *Client) archiveHelperPeer(ctx context.Context, peer tg.InputPeerClass) 
 		_, err := c.rawAPI.FoldersEditPeerFolders(ctx, []tg.InputFolderPeer{{Peer: peer, FolderID: 1}})
 		return err
 	}
-	return errors.New("Telegram no devolvió el diálogo privado del bot")
+	return errors.New("la respuesta de Telegram no incluye el diálogo privado del bot")
 }
 
 func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem, partIndex, chunkSize int) ([]byte, error) {

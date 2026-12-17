@@ -20,7 +20,7 @@ func healthcheck() int {
 		fmt.Fprintf(os.Stderr, "unhealthy: %s no está montado\n", mountPath)
 		return 1
 	}
-	if _, err := os.Stat(mountPath); err != nil {
+	if _, err := os.Stat(mountPath); err != nil { // #nosec G703 -- MOUNT_PATH lo fija el administrador
 		fmt.Fprintf(os.Stderr, "unhealthy: %v\n", err)
 		return 1
 	}

@@ -41,7 +41,7 @@ func superviseIfInit() (code int, supervised bool) {
 		logger.Warn("Sin supervisor: no se encontró el ejecutable; se continúa en un solo proceso", "err", err)
 		return 0, false
 	}
-	cmd := exec.Command(exe, os.Args[1:]...)
+	cmd := exec.Command(exe, os.Args[1:]...) // #nosec G204 G702 -- relanza el propio binario con sus mismos argumentos
 	cmd.Env = append(os.Environ(), workerEnv+"=1")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 
