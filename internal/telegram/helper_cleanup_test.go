@@ -532,3 +532,32 @@ func TestHelperScaleIntervalDelaysNextBot(t *testing.T) {
 		r()
 	}
 }
+
+// El primer bot de cada fichero se reparte: el que tiene copia de menos
+// ficheros, y por turnos si empatan. No siempre el primero de la lista.
+func TestHelperFirstBotIsBalancedAcrossFiles(t *testing.T) {
+	api := newFakeHelperAPI()
+	client, bots, sends := newMultiBotClient(api, 3, 0)
+	defer stopHelperTimers(client)
+	first := make(map[*Client]int)
+	for i := 0; i < 6; i++ {
+		file := &model.FileItem{ID: int64(500 + i), MessageID: 500 + i, FileName: fmt.Sprintf("f%d.mkv", i)}
+		tag, _ := client.helperTag(file)
+		state, _, _ := client.pickHelper(file, tag)
+		client.releaseHelper(file.ID, state, nil)
+		client.helperForwardWG.Wait()
+		client.helperMu.Lock()
+		for bot := range state.locations {
+			first[bot]++
+		}
+		client.helperMu.Unlock()
+	}
+	if n := sends(); n != 6 {
+		t.Fatalf("reenvíos = %d, se esperaba 1 por fichero (6)", n)
+	}
+	for _, bot := range bots {
+		if first[bot] != 2 {
+			t.Fatalf("reparto del primer bot = %v, se esperaban 2 ficheros por bot", first)
+		}
+	}
+}
