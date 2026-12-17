@@ -561,3 +561,137 @@ func TestHelperFirstBotIsBalancedAcrossFiles(t *testing.T) {
 		}
 	}
 }
+
+// withCopies deja el estado de helperTestFile con copia en bots (sin reenvíos)
+// y lo devuelve.
+func withCopies(t *testing.T, client *Client, bots ...*Client) *helperFileState {
+	t.Helper()
+	_, release := pick(client) // crea el estado (y quizá un reenvío)
+	release()
+	client.helperForwardWG.Wait()
+	client.helperMu.Lock()
+	defer client.helperMu.Unlock()
+	state := client.helperFiles[helperTestFile.ID]
+	for _, bot := range bots {
+		state.locations[bot] = &helperLocation{id: 1}
+		state.tried[bot] = struct{}{}
+	}
+	state.lastCopyAt = time.Now()
+	return state
+}
+
+// Un bot en pausa tras un fallo no recibe chunks ni ficheros nuevos.
+func TestHelperPausedBotIsSkipped(t *testing.T) {
+	api := newFakeHelperAPI()
+	client, bots, _ := newMultiBotClient(api, 3, 0)
+	client.cfg.BotHelperScaleInterval = time.Hour
+	defer stopHelperTimers(client)
+	withCopies(t, client, bots[0], bots[1])
+	bots[0].pauseHelper(time.Hour)
+	for i := 0; i < 3; i++ {
+		bot, release := pick(client)
+		release()
+		if bot != bots[1] {
+			t.Fatalf("petición %d: lo descarga %v, se esperaba el bot no pausado", i+1, bot)
+		}
+	}
+	client.helperMu.Lock()
+	state := client.helperFiles[helperTestFile.ID]
+	delete(state.tried, bots[2])
+	bots[2].pauseHelper(time.Hour)
+	next := client.nextHelperFor(state, time.Now())
+	client.helperMu.Unlock()
+	if next != nil {
+		t.Fatalf("nextHelperFor() = %s, no debe elegir un bot en pausa", next.botUsername)
+	}
+	bots[0].pauseHelper(0)
+	if !bots[0].helperAvailable(time.Now()) {
+		t.Fatal("una pausa de 0 no debe dejar el bot fuera")
+	}
+}
+
+// Tras un fallo sin otro bot con copia, se reenvía a otro bot en el acto, sin
+// esperar BOT_HELPER_SCALE_INTERVAL_SECONDS; mientras, descarga el Userbot.
+func TestHelperRetryForwardsImmediately(t *testing.T) {
+	api := newFakeHelperAPI()
+	client, bots, sends := newMultiBotClient(api, 2, 0)
+	client.cfg.BotHelperScaleInterval = time.Hour
+	defer stopHelperTimers(client)
+	state := withCopies(t, client)
+	first := sends()
+	var owner *Client
+	client.helperMu.Lock()
+	for bot := range state.locations {
+		owner = bot
+	}
+	client.helperMu.Unlock()
+	if owner == nil {
+		t.Fatal("el primer bot no recibió la copia")
+	}
+
+	bot, _ := pick(client)
+	if bot != owner {
+		t.Fatalf("lo descarga %v, se esperaba el bot con copia", bot)
+	}
+	owner.pauseHelper(time.Hour) // falla la descarga
+	next, _ := client.retryHelper(helperTestFile, state, owner)
+	if next != nil {
+		t.Fatalf("sin otro bot con copia debe descargar el Userbot, no %s", next.botUsername)
+	}
+	client.releaseHelper(helperTestFile.ID, state, nil)
+	client.helperForwardWG.Wait()
+	if n := sends() - first; n != 1 {
+		t.Fatalf("reenvíos tras el fallo = %d, se esperaba 1 inmediato", n)
+	}
+	other := bots[0]
+	if other == owner {
+		other = bots[1]
+	}
+	client.helperMu.Lock()
+	_, ok := state.locations[other]
+	client.helperMu.Unlock()
+	if !ok {
+		t.Fatal("el otro bot no recibió la copia")
+	}
+}
+
+// Si el Userbot está en FLOOD_WAIT, mientras llega una copia nueva el chunk lo
+// descarga un bot ocupado en lugar de esperar al Userbot.
+func TestHelperAvoidsUserbotInFloodWait(t *testing.T) {
+	api := newFakeHelperAPI()
+	client, bots, _ := newMultiBotClient(api, 2, 0)
+	defer stopHelperTimers(client)
+	state := withCopies(t, client, bots[0])
+	// withCopies ya hizo el primer reenvío: solo queda uno de los dos bots
+	// por recibir copia. Se deja libre y se bloquea su reenvío.
+	client.helperMu.Lock()
+	for bot := range state.locations {
+		state.tried[bot] = struct{}{}
+	}
+	for _, bot := range bots {
+		if _, ok := state.locations[bot]; !ok {
+			delete(state.tried, bot)
+		}
+	}
+	client.helperMu.Unlock()
+	unblock := make(chan struct{})
+	deliver := api.onSendMedia
+	api.onSendMedia = func(ctx context.Context, req *tg.MessagesSendMediaRequest) (tg.UpdatesClass, error) {
+		<-unblock
+		return deliver(ctx, req)
+	}
+
+	busy, releaseBusy := pick(client) // ocupa el bot con copia
+	if busy == nil {
+		t.Fatal("se esperaba el bot con copia")
+	}
+	client.floodGate.Note(time.Minute)
+	bot, release := pick(client) // lanza el reenvío; Userbot limitado
+	if bot != busy {
+		t.Fatalf("con el Userbot en FLOOD_WAIT debe descargar el bot ocupado, no %v", bot)
+	}
+	release()
+	releaseBusy()
+	close(unblock)
+	client.helperForwardWG.Wait()
+}

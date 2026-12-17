@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gotd/td/session"
@@ -42,31 +43,34 @@ func logTelegramRequest[T any](method string, attributes []any, request func() (
 
 // Client envuelve el cliente MTProto de gotd para operaciones con temas, mensajes y streaming.
 type Client struct {
-	cfg              *config.Config
-	client           *telegram.Client
-	rawAPI           *tg.Client
-	downloader       *downloader.Downloader
-	peer             tg.InputPeerClass
-	channel          *tg.InputChannel
-	oldestMu         sync.Mutex
-	oldestDate       int
-	oldestDateReady  bool
-	helperBots       []*Client
-	botHelpers       bool
-	helperWaiters    map[string]chan helperIncoming
-	helperMu         sync.Mutex
-	helperFiles      map[int64]*helperFileState
-	helperCleanupWG  sync.WaitGroup
-	helperForwardWG  sync.WaitGroup // reenvíos a ayudantes en segundo plano
-	helperRotation   int            // turno para repartir reenvíos (helperMu)
-	helperSession    []byte
-	helperPeer       tg.InputPeerClass
-	helperHandshake  chan *tg.Message
-	isHelper         bool
-	chunkSemaphore   chan struct{}
-	botUsername      string
-	helperCancel     context.CancelFunc
-	onHelperIncoming func(helperIncoming)
+	cfg             *config.Config
+	client          *telegram.Client
+	rawAPI          *tg.Client
+	downloader      *downloader.Downloader
+	peer            tg.InputPeerClass
+	channel         *tg.InputChannel
+	oldestMu        sync.Mutex
+	oldestDate      int
+	oldestDateReady bool
+	helperBots      []*Client
+	botHelpers      bool
+	helperWaiters   map[string]chan helperIncoming
+	helperMu        sync.Mutex
+	helperFiles     map[int64]*helperFileState
+	helperCleanupWG sync.WaitGroup
+	helperForwardWG sync.WaitGroup // reenvíos a ayudantes en segundo plano
+	helperRotation  int            // turno para repartir reenvíos (helperMu)
+	// helperPausedUntil (en un bot ayudante) es hasta cuándo no se le asignan
+	// descargas tras un fallo, en UnixNano.
+	helperPausedUntil atomic.Int64
+	helperSession     []byte
+	helperPeer        tg.InputPeerClass
+	helperHandshake   chan *tg.Message
+	isHelper          bool
+	chunkSemaphore    chan struct{}
+	botUsername       string
+	helperCancel      context.CancelFunc
+	onHelperIncoming  func(helperIncoming)
 	// selfID es el ID de usuario del Userbot. En un bot ayudante es el único
 	// remitente cuyos mensajes se aceptan (SGM-020).
 	selfID       int64
