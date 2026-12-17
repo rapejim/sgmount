@@ -95,7 +95,7 @@ func LoadFromEnv() (*Config, error) {
 	// Un valor inválido o fuera de rango usa el valor por defecto y deja un
 	// aviso en el log, en lugar de sustituirse en silencio (SGM-013).
 	cfg.CacheSizeMB = cfg.intEnv("CACHE_SIZE_MB", 1024, 64, 65536)
-	cfg.PrefetchChunks = cfg.intEnv("PREFETCH_CHUNKS", 8, 0, 64)
+	cfg.PrefetchChunks = cfg.intEnv("PREFETCH_CHUNKS", 16, 0, 64)
 	cfg.MaxDownloads = cfg.intEnv("MAX_CONCURRENT_DOWNLOADS", 8, 1, 64)
 	cfg.DebugLogs = cfg.boolEnv("DEBUG_LOGS", false)
 	cfg.FileUID = cfg.uint32Env("PUID")
