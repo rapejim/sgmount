@@ -16,11 +16,11 @@ import (
 // Se comprueba en los dos modos de precarga: secuencial y con varios workers.
 func TestPrefetchContextForbidsFloodWaitWaits(t *testing.T) {
 	for _, workers := range []int{1, 3} {
-		file := &model.FileItem{ID: 10, FileName: "p.mkv", FileSize: 64 * 4}
+		file := &model.FileItem{ID: 10, FileName: "p.mkv", FileSize: 64 * 6}
 		var mu sync.Mutex
 		allowed := make(map[int]bool)
 		var fetched sync.WaitGroup
-		fetched.Add(4) // chunk 0 en primer plano + 3 precargados
+		fetched.Add(6) // chunks 0-2 en primer plano + 3 precargados
 		reader := NewFileReader(file, 64, 3, cache.NewMemoryChunkCache(1), func(ctx context.Context, _ *model.FileItem, part int, size int) ([]byte, error) {
 			mu.Lock()
 			allowed[part] = floodwait.WaitAllowed(ctx)
@@ -29,16 +29,19 @@ func TestPrefetchContextForbidsFloodWaitWaits(t *testing.T) {
 			return make([]byte, size), nil
 		}, func() int { return workers })
 
-		if _, err := reader.ReadAtContext(context.Background(), make([]byte, 10), 0); err != nil {
+		// Lectura secuencial de 3 chunks: dispara la precarga (SGM-016).
+		if _, err := reader.ReadAtContext(context.Background(), make([]byte, 64*3), 0); err != nil {
 			t.Fatalf("workers=%d: ReadAtContext() error = %v", workers, err)
 		}
 		waitGroupWithTimeout(t, &fetched, 2*time.Second)
 
 		mu.Lock()
-		if !allowed[0] {
-			t.Errorf("workers=%d: la lectura en primer plano debe poder esperar FLOOD_WAIT", workers)
+		for part := 0; part <= 2; part++ {
+			if !allowed[part] {
+				t.Errorf("workers=%d: la lectura en primer plano del chunk %d debe poder esperar FLOOD_WAIT", workers, part)
+			}
 		}
-		for part := 1; part <= 3; part++ {
+		for part := 3; part <= 5; part++ {
 			if allowed[part] {
 				t.Errorf("workers=%d: la precarga del chunk %d no debe esperar FLOOD_WAIT", workers, part)
 			}

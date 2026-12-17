@@ -70,7 +70,9 @@ sgmount/
 │   ├── fsname/fsname.go       # Saneado (Sanitize) y desduplicado determinista (Assign) de
 │   │                          # nombres de entrada FUSE elegidos por terceros (SGM-012).
 │   ├── stream/reader.go       # Implementación de io.ReaderAt: mapeo de offsets arbitrarios a chunks
-│   │   │                      # de 1MB, deduplicación de descargas concurrentes y prefetcher.
+│   │   │                      # de 1MB, deduplicación de descargas concurrentes y prefetcher
+│   │   │                      # (uno por fichero, solo con lectura secuencial, SGM-016).
+│   │   ├── limiter.go         # Límite global de descargas simultáneas y resumen periódico (SGM-016).
 │   │   └── reader_test.go     # Tests de solapamiento de límites de chunks, EOF y simulación.
 │   ├── telegram/client.go     # Adaptador MTProto sobre gotd/td: sesión de usuario y bots ayudantes,
 │   │                          # resolución de peer, escaneo de temas y descarga upload.getFile.
@@ -116,6 +118,7 @@ sgmount/
   - **Lecturas FUSE** (`upload.getFile`): el cliente recuerda el `FLOOD_WAIT` activo en una `floodwait.Gate`. Mientras dura, no se lanzan peticiones: se espera si cabe en `READ_FLOOD_WAIT_MAX_SECONDS` (contado desde el inicio de la lectura) o se falla en el acto con `floodwait.ErrExceeded`, que FUSE traduce a `EIO`. Nunca `ENOENT`: `Readdir`, `Lookup` y `Getattr` no dependen de Telegram.
   - **Precarga y bots ayudantes:** nunca esperan (`floodwait.WithoutWait`). Si una precarga lideraba la descarga compartida de un chunk, la lectura en primer plano que la esperaba la reintenta con su propio tope.
   - **Sincronización** (`retryFloodWait`): espera acumulada máxima `SYNC_FLOOD_WAIT_MAX_SECONDS` y 10 intentos por petición; si se superan, el ciclo falla y el siguiente se reanuda desde el checkpoint.
+- **Límite de descargas (SGM-016):** `stream.Limiter` acota las descargas de chunks de todo el proceso a `MAX_CONCURRENT_DOWNLOADS`. Las lecturas esperan hueco; la precarga no espera, deja siempre un hueco libre y solo se lanza con lectura secuencial (patrón `stream.Access` por `FileHandle`, ventana creciente hasta `PREFETCH_CHUNKS`). Hay como mucho un prefetcher por fichero y `MAX_CONCURRENT_DOWNLOADS` en total.
 - Durante el escaneo de temas, se incluye un retardo intencional (`time.Sleep(100ms - 200ms)`) entre cada tema para mantener un tráfico respetuoso con la cuota de Telegram.
 
 ---

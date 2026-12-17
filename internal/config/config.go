@@ -44,6 +44,9 @@ type Config struct {
 	PollInterval   time.Duration
 	ChunkSize      int // en bytes (normalmente 1024 * 1024 = 1MB)
 	PrefetchChunks int
+	// MaxDownloads es el máximo de descargas de chunks simultáneas de todo el
+	// proceso (SGM-016).
+	MaxDownloads int
 
 	// Topes de espera por FLOOD_WAIT (SGM-015). Ver LoadFromEnv.
 	ReadFloodWaitMax time.Duration
@@ -87,6 +90,7 @@ func LoadFromEnv() (*Config, error) {
 	// aviso en el log, en lugar de sustituirse en silencio (SGM-013).
 	cfg.CacheSizeMB = cfg.intEnv("CACHE_SIZE_MB", 1024, 64, 65536)
 	cfg.PrefetchChunks = cfg.intEnv("PREFETCH_CHUNKS", 8, 0, 64)
+	cfg.MaxDownloads = cfg.intEnv("MAX_CONCURRENT_DOWNLOADS", 8, 1, 64)
 	cfg.DebugLogs = cfg.boolEnv("DEBUG_LOGS", false)
 	cfg.FileUID = cfg.uint32Env("PUID")
 	cfg.FileGID = cfg.uint32Env("PGID")
