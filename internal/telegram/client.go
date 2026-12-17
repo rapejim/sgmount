@@ -58,6 +58,7 @@ type Client struct {
 	helperFiles      map[int64]*helperFileState
 	helperCleanupWG  sync.WaitGroup
 	helperForwardWG  sync.WaitGroup // reenvíos a ayudantes en segundo plano
+	helperRotation   int            // turno para repartir reenvíos (helperMu)
 	helperSession    []byte
 	helperPeer       tg.InputPeerClass
 	helperHandshake  chan *tg.Message

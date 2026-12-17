@@ -63,7 +63,7 @@ INCLUDE_EXTENSIONS=.mkv               # Extensiones a mostrar (por defecto .mkv)
 # --- Sincronización y Rendimiento ---
 POLL_INTERVAL_MINUTES=30              # Intervalo de sondeo periódico
 CHUNK_SIZE_KB=1024                    # Tamaño de bloque de lectura MTProto (1024 KB = 1 MB)
-PREFETCH_CHUNKS=8                     # Chunks adyacentes a precargar en lectura secuencial
+PREFETCH_CHUNKS=16                    # Chunks adyacentes a precargar en lectura secuencial
 ```
 
 ---

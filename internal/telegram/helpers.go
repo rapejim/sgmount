@@ -44,10 +44,14 @@ type helperFileState struct {
 	chunks int
 	// busy son las descargas en curso de cada bot para este fichero.
 	busy map[*Client]int
-	// nextBot es el índice en helperBots del siguiente bot al que reenviar;
-	// forwarding indica que hay un reenvío en curso (uno a la vez).
-	nextBot    int
-	forwarding bool
+	// tried son los bots a los que ya se reenvió (o se intentó reenviar) el
+	// fichero; forwarding indica que hay un reenvío en curso (uno a la vez) y
+	// forwardingTo, a qué bot.
+	tried        map[*Client]struct{}
+	forwarding   bool
+	forwardingTo *Client
+	// lastCopyAt es cuándo recibió su copia el último bot añadido.
+	lastCopyAt time.Time
 	active     int
 	lastUsed   time.Time
 	timer      *time.Timer
@@ -453,8 +457,9 @@ func (c *Client) fetchChunkAt(ctx context.Context, file *model.FileItem, partInd
 //     (ffprobe al analizar la biblioteca) no reenvían nada.
 //  2. Al superarlo, se reenvía al primer bot y, mientras llega la copia, el
 //     chunk lo descarga el Userbot para no hacer esperar a la lectura.
-//  3. Se añade el siguiente bot solo si llega una petición y todos los bots
-//     con copia están ocupados descargando ese fichero.
+//  3. Se añade el siguiente bot solo si llega una petición, todos los bots
+//     con copia están ocupados descargando ese fichero y han pasado
+//     BOT_HELPER_SCALE_INTERVAL_SECONDS desde que llegó la última copia.
 //
 // Los reenvíos corren en segundo plano, de uno en uno por fichero.
 func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem, partIndex, chunkSize int) ([]byte, error) {
@@ -496,6 +501,7 @@ func (c *Client) pickHelper(file *model.FileItem, tag string) (*helperFileState,
 			tag: tag, fileName: file.FileName,
 			locations: make(map[*Client]*helperLocation), messageID: make(map[*Client]int),
 			attempted: make(map[*Client]struct{}), busy: make(map[*Client]int),
+			tried: make(map[*Client]struct{}),
 		}
 		c.helperFiles[file.ID] = state
 	}
@@ -519,12 +525,18 @@ func (c *Client) pickHelper(file *model.FileItem, tag string) (*helperFileState,
 		return state, best, state.locations[best]
 	}
 	// Ningún bot con copia está libre: se añade el siguiente, si queda alguno.
-	if !state.forwarding && state.nextBot < len(c.helperBots) {
-		bot := c.helperBots[state.nextBot]
-		state.nextBot++
-		state.forwarding = true
-		c.helperForwardWG.Add(1)
-		go c.forwardToHelper(file, state, bot)
+	// Salvo para el primero, se espera BOT_HELPER_SCALE_INTERVAL_SECONDS desde
+	// que llegó la última copia, para que una ráfaga corta (precarga, saltos)
+	// no reparta el fichero entre todos los bots.
+	canScale := best == nil || time.Since(state.lastCopyAt) >= c.cfg.BotHelperScaleInterval
+	if canScale && !state.forwarding {
+		if bot := c.nextHelperFor(state); bot != nil {
+			state.tried[bot] = struct{}{}
+			state.forwarding = true
+			state.forwardingTo = bot
+			c.helperForwardWG.Add(1)
+			go c.forwardToHelper(file, state, bot)
+		}
 	}
 	if state.forwarding || best == nil {
 		return state, nil, nil // mientras llega la copia, descarga el Userbot
@@ -532,6 +544,42 @@ func (c *Client) pickHelper(file *model.FileItem, tag string) (*helperFileState,
 	// Todos los bots tienen copia y están ocupados: el menos ocupado.
 	state.busy[best]++
 	return state, best, state.locations[best]
+}
+
+// nextHelperFor elige, con helperMu tomado, el bot al que reenviar state: de
+// los que aún no lo han recibido, el que tiene copia de menos ficheros en este
+// momento; con empate, por turnos. Así los reenvíos y las descargas se
+// reparten entre todos los bots en lugar de cargar siempre el primero.
+// Devuelve nil si no quedan bots.
+func (c *Client) nextHelperFor(state *helperFileState) *Client {
+	n := len(c.helperBots)
+	if n == 0 {
+		return nil
+	}
+	load := make(map[*Client]int, n)
+	for _, other := range c.helperFiles {
+		for bot := range other.locations {
+			load[bot]++
+		}
+		if other.forwarding && other.forwardingTo != nil {
+			load[other.forwardingTo]++
+		}
+	}
+	var best *Client
+	start := c.helperRotation % n
+	for i := 0; i < n; i++ {
+		bot := c.helperBots[(start+i)%n]
+		if _, done := state.tried[bot]; done {
+			continue
+		}
+		if best == nil || load[bot] < load[best] {
+			best = bot
+		}
+	}
+	if best != nil {
+		c.helperRotation++
+	}
+	return best
 }
 
 // releaseHelper deshace la reserva de pickHelper al terminar la descarga.
@@ -579,6 +627,7 @@ func (c *Client) forwardToHelper(file *model.FileItem, state *helperFileState, b
 		delete(c.helperWaiters, state.tag)
 	}
 	state.forwarding = false
+	state.forwardingTo = nil
 	if err != nil {
 		slog.Warn("No se pudo reenviar el fichero a un ayudante; no se usará para este fichero", "file", file.FileName, "bot", bot.botUsername, "err", err)
 		if _, tried := state.attempted[bot]; tried {
@@ -593,6 +642,7 @@ func (c *Client) forwardToHelper(file *model.FileItem, state *helperFileState, b
 		return
 	}
 	state.locations[bot] = loc
+	state.lastCopyAt = time.Now()
 	if c.helperFiles[file.ID] != state {
 		// El estado ya se retiró por inactividad (no debería ocurrir mientras
 		// hay un reenvío en curso): se borra la copia recién creada.

@@ -490,3 +490,74 @@ func TestHelperOneForwardAtATime(t *testing.T) {
 		t.Fatalf("reenvíos = %d, se esperaba 1", n)
 	}
 }
+
+// Con BOT_HELPER_SCALE_INTERVAL_SECONDS, tras añadir un bot no se suma otro
+// hasta que pasa la espera: mientras, las peticiones comparten el bot que hay.
+func TestHelperScaleIntervalDelaysNextBot(t *testing.T) {
+	api := newFakeHelperAPI()
+	client, bots, sends := newMultiBotClient(api, 3, 0)
+	client.cfg.BotHelperScaleInterval = time.Hour
+	defer stopHelperTimers(client)
+	_, release := pick(client) // primer bot: sin espera
+	release()
+	client.helperForwardWG.Wait()
+
+	var releases []func()
+	for i := 0; i < 4; i++ {
+		bot, release := pick(client)
+		releases = append(releases, release)
+		if bot != bots[0] {
+			t.Fatalf("petición %d: lo descarga %v, se esperaba el primer bot aunque esté ocupado", i+1, bot)
+		}
+	}
+	client.helperForwardWG.Wait()
+	if n := sends(); n != 1 {
+		t.Fatalf("reenvíos = %d dentro de la espera, se esperaba 1", n)
+	}
+
+	// Pasada la espera, con el bot ocupado se suma el segundo.
+	client.helperMu.Lock()
+	client.helperFiles[helperTestFile.ID].lastCopyAt = time.Now().Add(-2 * time.Hour)
+	client.helperMu.Unlock()
+	bot, release := pick(client)
+	releases = append(releases, release)
+	if bot != nil {
+		t.Fatalf("mientras llega la nueva copia debe descargar el Userbot, no %s", bot.botUsername)
+	}
+	client.helperForwardWG.Wait()
+	if n := sends(); n != 2 {
+		t.Fatalf("reenvíos = %d pasada la espera, se esperaban 2", n)
+	}
+	for _, r := range releases {
+		r()
+	}
+}
+
+// El primer bot de cada fichero se reparte: el que tiene copia de menos
+// ficheros, y por turnos si empatan. No siempre el primero de la lista.
+func TestHelperFirstBotIsBalancedAcrossFiles(t *testing.T) {
+	api := newFakeHelperAPI()
+	client, bots, sends := newMultiBotClient(api, 3, 0)
+	defer stopHelperTimers(client)
+	first := make(map[*Client]int)
+	for i := 0; i < 6; i++ {
+		file := &model.FileItem{ID: int64(500 + i), MessageID: 500 + i, FileName: fmt.Sprintf("f%d.mkv", i)}
+		tag, _ := client.helperTag(file)
+		state, _, _ := client.pickHelper(file, tag)
+		client.releaseHelper(file.ID, state, nil)
+		client.helperForwardWG.Wait()
+		client.helperMu.Lock()
+		for bot := range state.locations {
+			first[bot]++
+		}
+		client.helperMu.Unlock()
+	}
+	if n := sends(); n != 6 {
+		t.Fatalf("reenvíos = %d, se esperaba 1 por fichero (6)", n)
+	}
+	for _, bot := range bots {
+		if first[bot] != 2 {
+			t.Fatalf("reparto del primer bot = %v, se esperaban 2 ficheros por bot", first)
+		}
+	}
+}
