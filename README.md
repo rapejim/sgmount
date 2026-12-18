@@ -12,7 +12,7 @@ Cada tema del chat se proyecta como una carpeta en el sistema de archivos, y den
 - ⚡ **Streaming por Chunks MTProto:** Soporte para lecturas aleatorias (*seeking* / `io.ReaderAt`) optimizado para reproductores multimedia.
 - 🚀 **Buffer LRU & Caché de Metadatos:** Almacenamiento local de cabeceras de vídeo y metadatos para acelerar los análisis de `ffprobe` del escáner de Plex y evitar peticiones repetitivas a Telegram.
 - 🛡️ **Prevención de `FLOOD_WAIT`:** Polling periódico espaciado y limitador de velocidad (*throttling*) entre consultas.
-- 👥 **Userbot con bots ayudantes:** El Userbot es obligatorio para indexar temas, mensajes y metadatos. Los bots opcionales reciben una copia privada de los ficheros bajo demanda y descargan chunks en paralelo; si no hay ayudantes disponibles, el Userbot descarga como hasta ahora. Los chats privados de ayudantes se mantienen archivados y sgmount borra las pruebas de inicio y las copias que quedan inactivas o cuya preparación se cancela; antes de borrar, comprueba que cada mensaje es suyo (saliente, del chat del bot y con su etiqueta), de modo que nunca toca otros chats privados de la cuenta.
+- 👥 **Userbot con bots ayudantes:** El Userbot es obligatorio para indexar temas, mensajes y metadatos. Los bots opcionales reciben una copia privada de los ficheros bajo demanda y descargan chunks en paralelo; si no hay ayudantes disponibles, el Userbot descarga todo. Los chats privados de ayudantes se mantienen archivados y sgmount borra las pruebas de inicio y las copias que quedan inactivas o cuya preparación se cancela; antes de borrar, comprueba que cada mensaje es suyo (saliente, del chat del bot y con su etiqueta), de modo que nunca toca otros chats privados de la cuenta.
 - 🚫 **Filtros de Exclusión flexibles:** Excluye temas por ID o por Nombre mediante expresiones separadas por comas.
 - 🐳 **Contenerizado para ARM64 y AMD64:** Diseñado para funcionar en Raspberry Pi, servidores ARM, NAS (Synology, QNAP, Unraid) y servidores Linux x86_64.
 - 🔄 **Compartición FUSE entre Contenedores:** Preparado con propagación de volumen `rshared` / `rslave` para Plex.
@@ -71,7 +71,7 @@ Solo hace falta tocarlas para adaptar sgmount a un entorno concreto (rutas, perm
 | :--- | :--- | :--- |
 | `TELEGRAM_STRING_SESSION` | *Vacío* | Alternativa menos segura a `TELEGRAM_STRING_SESSION_FILE`: la sesión de usuario en una variable de entorno, visible con `docker inspect`. Funciona, pero se registra un aviso recomendando el fichero. |
 | `TELEGRAM_BOT_TOKENS` | *Vacío* | Alternativa menos segura a `TELEGRAM_BOT_TOKENS_FILE`: tokens de bots ayudantes separados por comas. |
-| `MOUNT_PATH` | `/mnt/host/media` | Ruta, dentro del contenedor, donde se monta el sistema FUSE. Por defecto es la subcarpeta `media` de la carpeta padre que se enlaza en `/mnt/host` (ver [Montaje colgado](#montaje-colgado-transport-endpoint-is-not-connected)). Si no está definida y el contenedor aún enlaza `/mnt/telegram` (instalaciones anteriores a v1.0), se monta ahí con un aviso. |
+| `MOUNT_PATH` | `/mnt/host/media` | Ruta, dentro del contenedor, donde se monta el sistema FUSE. Por defecto es la subcarpeta `media` de la carpeta padre que se enlaza en `/mnt/host` (ver [Montaje colgado](#montaje-colgado-transport-endpoint-is-not-connected)). |
 | `CACHE_DIR` | `/cache` | Ruta para guardar `metadata.json` y el progreso temporal de sincronización (`search_progress.json`). |
 | `FILE_MODE` | `0440` | Permisos (octal) de los archivos del montaje. Con `PUID` y `PGID` a `0` el valor por defecto es `0444`. |
 | `DIR_MODE` | `0550` | Permisos (octal) de las carpetas del montaje. Con `PUID` y `PGID` a `0` el valor por defecto es `0555`. |
@@ -81,7 +81,7 @@ Solo hace falta tocarlas para adaptar sgmount a un entorno concreto (rutas, perm
 | `SYNC_FLOOD_WAIT_MAX_SECONDS` | `900` | Segundos que la sincronización puede esperar por `FLOOD_WAIT` en cada petición. Si se superan, la sincronización se interrumpe y el siguiente ciclo continúa donde se quedó (0–86400). |
 | `DEBUG_LOGS` | `false` | Con `true`, muestra trazas detalladas de llamadas MTProto, lecturas FUSE y transferencia de chunks. Sin activarlo, las lecturas que tardan 10 s o más ya se registran en WARN (`Lectura atascada` y `Lectura lenta`), y cada 15 minutos con actividad se registra un `Resumen de descargas de Telegram`. |
 
-Los chunks son siempre de 1 MB (el máximo que admite Telegram por petición) y el reparto entre bots ayudantes usa valores fijos probados con varias reproducciones a la vez. Las variables `CHUNK_SIZE_KB`, `BOT_HELPER_MIN_CHUNKS`, `BOT_HELPER_SCALE_INTERVAL_SECONDS`, `BOT_HELPER_ERROR_PAUSE_SECONDS`, `BOT_HELPER_IDLE_TIMEOUT_MINUTES` y `DISABLE_SUBFOLDERS_FOR_TOPICS` ya no se usan: si siguen definidas, sgmount lo avisa al arrancar y puedes quitarlas.
+Los chunks son siempre de 1 MB (el máximo que admite Telegram por petición) y el reparto entre bots ayudantes usa valores fijos probados con varias reproducciones a la vez.
 
 Si una variable tiene un valor inválido o fuera de rango, sgmount usa el valor por defecto y lo indica con un aviso (`Aviso de configuración`) al arrancar.
 
@@ -168,7 +168,7 @@ secrets:
    sudo mkdir -p /mnt/media/sgmount/media ./cache ./secrets
    sudo chown -R 99:100 /mnt/media/sgmount ./cache ./secrets
    ```
-2. **Guardar la sesión como secret** en `./secrets/telegram_session` con permisos `0600` y propiedad `99:100` (ver [Generación de la sesión](#generación-de-la-sesión-de-usuario); si ya la tienes en el `.env`, sigue [Migrar desde la variable de entorno](#migrar-desde-la-variable-de-entorno)).
+2. **Guardar la sesión como secret** en `./secrets/telegram_session` con permisos `0600` y propiedad `99:100` (ver [Generación de la sesión](#generación-de-la-sesión-de-usuario); si ya la tienes en el `.env`, sigue [Pasar la sesión de una variable a un fichero](#pasar-la-sesión-de-una-variable-a-un-fichero)).
 3. **Iniciar los contenedores:**
    ```bash
    docker compose up -d
@@ -230,10 +230,10 @@ El montaje usa `allow_other` para que Plex, en otro contenedor, pueda leerlo, y 
 - Archivos `0440` y carpetas `0550`, con propietario `PUID` y grupo `PGID`: **solo los leen ese usuario y los miembros de ese grupo**. Cualquier otro usuario del host recibe `Permission denied`.
 - La carpeta raíz del montaje tiene como propietario al usuario del proceso de sgmount (`99` por defecto) y como grupo `PGID`; ese usuario puede listar los nombres de la raíz, pero no entrar en las carpetas ni abrir archivos.
 - **Plex debe correr con `PUID` como usuario o con `PGID` como grupo.** Por ejemplo, con la imagen de linuxserver, usa en sgmount los mismos `PUID`/`PGID` que en Plex.
-- Si `PUID` y `PGID` valen `0` (sin configurar), el montaje sigue siendo legible por todos (`0444`/`0555`), como en versiones anteriores, y sgmount avisa al arrancar.
+- Si `PUID` y `PGID` valen `0` (sin configurar), el montaje es legible por todos (`0444`/`0555`) y sgmount avisa al arrancar.
 - `root` del host siempre puede leerlo.
 
-Si necesitas otro reparto, ajusta `FILE_MODE` y `DIR_MODE` (por ejemplo `0444` y `0555` para que lo lea cualquiera, como antes).
+Si necesitas otro reparto, ajusta `FILE_MODE` y `DIR_MODE` (por ejemplo `0444` y `0555` para que lo lea cualquiera).
 
 ## Seguridad del contenedor
 
@@ -250,29 +250,6 @@ sgmount necesita montar un sistema FUSE y compartirlo con el host, lo que exige 
 - **AppArmor**: el perfil por defecto de Docker prohíbe `mount`. Un perfil propio que solo permitiera FUSE habría que instalarlo en cada host, y Unraid no usa AppArmor; por eso se mantiene `apparmor:unconfined`.
 - **Riesgo residual de `SYS_ADMIN`**: sigue en el conjunto de capacidades del contenedor (lo necesita `fusermount3`). Un atacante que además lograra escalar a root dentro del contenedor tendría una vía más amplia de escape. El proceso en sí no la tiene.
 
-### Migrar una instalación existente (antes corría como root)
-
-Las carpetas y ficheros que el contenedor usa en el host deben pertenecer a `99:100` (o al `SGMOUNT_UID:SGMOUNT_GID` que elijas). Antes de actualizar, con el contenedor parado:
-
-```bash
-# Unraid (rutas por defecto de la plantilla)
-chown -R 99:100 /mnt/user/sgmount /mnt/user/appdata/sgmount
-chmod 600 /mnt/user/appdata/sgmount/secrets/*
-
-# Docker Compose (rutas de docker-compose.yml)
-sudo chown -R 99:100 /mnt/media/sgmount ./cache ./secrets
-chmod 600 ./secrets/*
-```
-
-En Unraid, además, edita el contenedor (las plantillas ya instaladas no se actualizan solas):
-
-1. En la ruta del montaje, cambia *Access Mode* a **Read/Write - Shared**. Antes era *Read Only - Shared*, que como root funcionaba, pero `fusermount3` exige permiso de escritura en el punto de montaje y sin él no monta.
-2. Sustituye *Extra Parameters* por el de la plantilla actual:
-
-```text
---cap-drop ALL --cap-add SYS_ADMIN --device /dev/fuse:/dev/fuse --security-opt apparmor:unconfined --read-only --tmpfs /tmp --pids-limit 512 --memory 1536m
-```
-
 Si falta algún permiso, sgmount no arranca y el log indica la carpeta o el fichero y la orden `chown` exacta. `/dev/fuse` en el host debe tener permisos `crw-rw-rw-` (lo habitual).
 
 ### Montaje colgado ("Transport endpoint is not connected")
@@ -287,20 +264,11 @@ Si sgmount termina sin desmontar, el montaje queda colgado en el host y **Docker
 
 La carpeta padre debe ser exclusiva de sgmount (no uses `/mnt/user` en Unraid): el contenedor tiene acceso de escritura a todo su contenido.
 
-Si enlazas directamente el punto de montaje (como en versiones anteriores, en `/mnt/telegram`), un `docker kill` lo deja colgado y hay que desmontarlo a mano en el host antes de arrancar de nuevo:
+Si en lugar de la carpeta padre enlazas directamente el punto de montaje, un `docker kill` lo deja colgado y hay que desmontarlo a mano en el host antes de arrancar de nuevo, por ejemplo:
 
 ```bash
-sudo fusermount3 -uz /mnt/media/telegram || sudo umount -l /mnt/media/telegram
+sudo fusermount3 -uz /ruta/del/montaje || sudo umount -l /ruta/del/montaje
 ```
-
-### Migrar a la carpeta padre (desde versiones anteriores a v1.0)
-
-Antes de v1.0, el punto de montaje por defecto era `/mnt/telegram` y se enlazaba directamente. Desde v1.0 es `/mnt/host/media` y se enlaza la carpeta padre. Si actualizas sin cambiar nada, sgmount detecta que `/mnt/telegram` sigue enlazada, monta ahí como antes y avisa al arrancar. Para migrar, con los contenedores parados:
-
-1. Crea una carpeta padre exclusiva de sgmount, propiedad de `99:100` (p. ej. `/mnt/media/sgmount` o, en Unraid, `/mnt/user/sgmount`).
-2. En sgmount, sustituye el enlace de `/mnt/telegram` por uno de esa carpeta a `/mnt/host` (`rshared`; en Unraid, *Read/Write - Shared*) y quita `MOUNT_PATH` si la tenías definida.
-3. En Plex, apunta su enlace a la subcarpeta `media` de esa carpeta (p. ej. `/mnt/media/sgmount/media`), en solo lectura con propagación `rslave` (en Unraid, *Read Only - Slave*). La ruta dentro de Plex no cambia, así que la biblioteca sigue igual.
-4. Quita del `.env` o de la plantilla las variables que ya no se usan (sgmount las lista al arrancar): `CHUNK_SIZE_KB`, `BOT_HELPER_MIN_CHUNKS`, `BOT_HELPER_SCALE_INTERVAL_SECONDS`, `BOT_HELPER_ERROR_PAUSE_SECONDS`, `BOT_HELPER_IDLE_TIMEOUT_MINUTES` y `DISABLE_SUBFOLDERS_FOR_TOPICS`.
 
 ## Seguridad de la sesión
 
@@ -319,9 +287,9 @@ Si sospechas que la sesión se ha filtrado (o dejas de usar sgmount):
 2. Genera una nueva con `auth` (con `-force` para sustituir el fichero) y reinicia el contenedor.
 3. Si se filtró también un token de bot, revócalo en `@BotFather` con `/revoke` y actualiza el fichero de tokens.
 
-### Migrar desde la variable de entorno
+### Pasar la sesión de una variable a un fichero
 
-La variable `TELEGRAM_STRING_SESSION` sigue funcionando, así que puedes migrar cuando quieras. **No hace falta regenerar la sesión**: basta con moverla a un fichero.
+Si empezaste con la sesión en `TELEGRAM_STRING_SESSION`, puedes pasarla a un fichero cuando quieras. **No hace falta regenerar la sesión**: basta con moverla.
 
 **Docker Compose:**
 1. En el directorio del `docker-compose.yml`:
@@ -335,15 +303,14 @@ La variable `TELEGRAM_STRING_SESSION` sigue funcionando, así que puedes migrar 
 3. `docker compose up -d` y comprueba en `docker compose logs sgmount` que no aparece ningún *Aviso de configuración* sobre la sesión.
 
 **Unraid:**
-1. Actualiza la plantilla (o edita el contenedor) para que aparezcan *Secrets folder*, *Telegram user session file* y *Helper bot tokens file*.
-2. Desde la consola del servidor, crea el fichero sin que la sesión quede en el historial de la shell:
+1. Desde la consola del servidor, crea el fichero sin que la sesión quede en el historial de la shell:
    ```bash
    mkdir -p /mnt/user/appdata/sgmount/secrets
    (umask 077; cat > /mnt/user/appdata/sgmount/secrets/telegram_session)
    # pega la sesión, pulsa Intro y después Ctrl+D
    chmod 600 /mnt/user/appdata/sgmount/secrets/telegram_session
    ```
-3. En el contenedor: *Telegram user session file* = `/secrets/telegram_session` y **vacía** *Telegram user session*. Aplica y revisa los logs.
+2. En el contenedor: *Telegram user session file* = `/secrets/telegram_session` y **vacía** *Telegram user session*. Aplica y revisa los logs.
 
 Si la sesión ha estado alguna vez en logs, capturas o copias de seguridad sin cifrar, revócala y genera una nueva (ver arriba).
 

@@ -83,9 +83,7 @@ RUN mkdir -p /mnt/host/media /cache && \
 COPY --from=builder /bin/sgmount /usr/local/bin/sgmount
 COPY --from=builder /bin/auth /usr/local/bin/auth
 
-# Definir variables de entorno por defecto. MOUNT_PATH no se fija aquí: sin
-# ella, sgmount usa /mnt/host/media, o /mnt/telegram si una instalación
-# anterior la sigue enlazando.
+# Variables de entorno por defecto (MOUNT_PATH es /mnt/host/media en el código).
 ENV CACHE_DIR=/cache \
     CACHE_SIZE_MB=1024 \
     PUID=0 \

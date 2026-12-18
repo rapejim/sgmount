@@ -14,13 +14,6 @@ func TestValidationWarnings(t *testing.T) {
 		check    func(*Config) bool
 		warn     bool
 	}{
-		// Variables retiradas: se ignoran y se avisa para quitarlas.
-		{"CHUNK_SIZE_KB", "512", func(c *Config) bool { return c.ChunkSize == ChunkSize }, true},
-		{"BOT_HELPER_MIN_CHUNKS", "0", func(c *Config) bool { return c.BotHelperMinChunks == BotHelperMinChunks }, true},
-		{"BOT_HELPER_SCALE_INTERVAL_SECONDS", "0", func(c *Config) bool { return c.BotHelperScaleInterval == BotHelperScaleInterval }, true},
-		{"BOT_HELPER_ERROR_PAUSE_SECONDS", "30", func(c *Config) bool { return c.BotHelperErrorPause == BotHelperErrorPause }, true},
-		{"BOT_HELPER_IDLE_TIMEOUT_MINUTES", "60", func(c *Config) bool { return c.BotHelperIdleTimeout == BotHelperIdleTimeout }, true},
-		{"DISABLE_SUBFOLDERS_FOR_TOPICS", "false", func(c *Config) bool { return true }, true},
 		{"CACHE_SIZE_MB", "2048", func(c *Config) bool { return c.CacheSizeMB == 2048 }, false},
 		{"CACHE_SIZE_MB", "999999", func(c *Config) bool { return c.CacheSizeMB == 1024 }, true},
 		{"CACHE_SIZE_MB", "mucho", func(c *Config) bool { return c.CacheSizeMB == 1024 }, true},

@@ -12,7 +12,7 @@ import (
 // MOUNT_PATH es un montaje de sgmount y responde. Un proceso colgado hace que
 // el stat no vuelva y Docker lo marca unhealthy por tiempo agotado.
 func healthcheck() int {
-	mountPath, _ := config.ResolveMountPath()
+	mountPath := config.ResolveMountPath()
 	if !fusefs.IsMounted(mountPath) {
 		fmt.Fprintf(os.Stderr, "unhealthy: %s no está montado\n", mountPath)
 		return 1

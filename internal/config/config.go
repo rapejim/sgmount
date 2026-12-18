@@ -75,8 +75,8 @@ const (
 	fileSuffix       = "_FILE"
 )
 
-// Valores fijos que antes eran configurables. No se han necesitado ajustar en
-// las pruebas de carga y menos variables simplifican la configuración.
+// Valores fijos, no configurables: probados en pruebas de carga, y menos
+// variables simplifican la configuración.
 const (
 	// ChunkSize es el tamaño de cada petición upload.getFile: 1 MB, el máximo
 	// que admite Telegram. Uno menor solo multiplica peticiones y FLOOD_WAIT.
@@ -94,17 +94,6 @@ const (
 	// copias de un fichero en los chats de los bots.
 	BotHelperIdleTimeout = 15 * time.Minute
 )
-
-// removedEnvVars son variables que ya no se leen. Si siguen definidas se avisa
-// al arrancar para que se puedan quitar.
-var removedEnvVars = []string{
-	"CHUNK_SIZE_KB",
-	"BOT_HELPER_MIN_CHUNKS",
-	"BOT_HELPER_SCALE_INTERVAL_SECONDS",
-	"BOT_HELPER_ERROR_PAUSE_SECONDS",
-	"BOT_HELPER_IDLE_TIMEOUT_MINUTES",
-	"DISABLE_SUBFOLDERS_FOR_TOPICS",
-}
 
 // secretEnvVars son las variables que ScrubSecretEnv elimina del entorno.
 var secretEnvVars = []string{EnvStringSession, EnvBotTokens}
@@ -128,17 +117,7 @@ func LoadFromEnv() (*Config, error) {
 	}
 	// Un valor inválido o fuera de rango usa el valor por defecto y deja un
 	// aviso en el log, en lugar de sustituirse en silencio.
-	mountPath, legacy := ResolveMountPath()
-	cfg.MountPath = mountPath
-	if legacy {
-		cfg.addWarning("MOUNT_PATH no está definida y " + LegacyMountPath + " está enlazada desde el host: se monta ahí por compatibilidad. " +
-			"El punto de montaje por defecto es ahora " + DefaultMountPath + ": enlaza la carpeta padre del host en /mnt/host (ver README, «Migrar a la carpeta padre»)")
-	}
-	for _, name := range removedEnvVars {
-		if _, set := os.LookupEnv(name); set {
-			cfg.addWarning(name + " ya no se usa (su valor es fijo); puedes quitarla de la configuración")
-		}
-	}
+	cfg.MountPath = ResolveMountPath()
 	cfg.CacheSizeMB = cfg.intEnv("CACHE_SIZE_MB", 1024, 64, 65536)
 	cfg.PrefetchChunks = cfg.intEnv("PREFETCH_CHUNKS", 16, 0, 64)
 	cfg.MaxDownloads = cfg.intEnv("MAX_CONCURRENT_DOWNLOADS", 8, 1, 64)
@@ -279,7 +258,7 @@ func ScrubSecretEnv() {
 
 // loadModes lee FILE_MODE y DIR_MODE (octal). Sin definirlas, el montaje
 // solo es legible por PUID y PGID (0440/0550). Si PUID y PGID son 0 (sin
-// configurar), se mantiene la lectura para todos (0444/0555), como antes,
+// configurar), se mantiene la lectura para todos (0444/0555)
 // para no dejar a Plex sin acceso, y se avisa.
 func (c *Config) loadModes() error {
 	defFile, defDir := uint32(0440), uint32(0550)

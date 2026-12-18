@@ -69,7 +69,7 @@ func superviseIfInit() (code int, supervised bool) {
 	signal.Stop(sigs)
 
 	code = exitCode(waitErr)
-	mountPath, _ := config.ResolveMountPath()
+	mountPath := config.ResolveMountPath()
 	if fusefs.IsMounted(mountPath) {
 		logger.Warn("El proceso terminó sin desmontar FUSE; se desmonta para que el contenedor pueda reiniciarse",
 			"mount_path", mountPath, "exit_code", code)

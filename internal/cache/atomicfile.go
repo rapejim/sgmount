@@ -33,8 +33,7 @@ func prepareCacheDir(dir string) {
 	tightenMode(dir, cacheDirMode)
 	for _, name := range []string{metadataFileName, searchCheckpointName} {
 		tightenMode(filepath.Join(dir, name), cacheFileMode)
-		// Temporales de versiones anteriores (0644) o de una escritura
-		// interrumpida.
+		// Temporales de una escritura interrumpida.
 		_ = os.Remove(filepath.Join(dir, name+".tmp"))
 		if stale, err := filepath.Glob(filepath.Join(dir, name+".*.tmp")); err == nil {
 			for _, path := range stale {

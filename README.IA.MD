@@ -105,7 +105,7 @@ sgmount/
 - Telegram MTProto exige que los bloques solicitados mediante `upload.getFile` cumplan las siguientes restricciones:
   1. El parámetro `offset` debe ser **estrictamente múltiplo del tamaño del chunk**.
   2. El parámetro `limit` (tamaño de chunk) debe ser múltiplo de `4 KB` (4096 bytes) y típicamente una potencia de 2: `128 KB`, `512 KB` o `1024 KB` (`1 MB`).
-  3. El tamaño máximo por petición estándar de `upload.getFile` es `1024 KB` (1 MB). sgmount usa siempre 1 MB (`config.ChunkSize`); antes era configurable con `CHUNK_SIZE_KB`, retirada porque un tamaño menor solo multiplica peticiones y `FLOOD_WAIT`.
+  3. El tamaño máximo por petición estándar de `upload.getFile` es `1024 KB` (1 MB). sgmount usa siempre 1 MB (`config.ChunkSize`): un tamaño menor solo multiplicaría peticiones y `FLOOD_WAIT`.
 
 ### 3.3. Expiración de `FileReference`
 > [!IMPORTANT]
