@@ -21,7 +21,7 @@
 2. **Userbot con bots ayudantes:**
    - `TELEGRAM_STRING_SESSION` es obligatoria para indexar temas, mensajes y metadatos.
    - `TELEGRAM_BOT_TOKENS` es opcional; los bots pasan una prueba por chat privado y se usan solo para descargar chunks.
-   - Los diálogos de ayudantes se mantienen en el archivo; las pruebas `/start` se borran tras verificarse y las copias privadas se eliminan tras `BOT_HELPER_IDLE_TIMEOUT_MINUTES` sin actividad (15 minutos por defecto).
+   - Los diálogos de ayudantes se mantienen en el archivo; las pruebas `/start` se borran tras verificarse y las copias privadas se eliminan tras `config.BotHelperIdleTimeout` (15 min, fijo) sin actividad (15 minutos por defecto).
    - Herramienta CLI auxiliar (`cmd/auth`) para generar cómodamente la sesión de usuario de forma guiada (teléfono + SMS + 2FA).
 
 3. **Estrategia de Detección de Archivos:**
@@ -30,7 +30,7 @@
 
 4. **Caché y Protección contra el Escáner de Plex:**
    - Almacenamiento local de metadatos (tamaños, nombres, `file_id`, mensajes).
-   - **Chunk Cache & Prefetcher:** Buffer rodante en memoria/disco para peticiones de Plex, cacheando especialmente los primeros megabytes (cabeceras MKV/códecs leídos por `ffprobe`) y los últimos megabytes (índice de clusters/seeking cues).
+   - **Chunk Cache & Prefetcher:** Caché LRU de chunks en memoria (`CACHE_SIZE_MB`) para las peticiones de Plex, sin tratamiento especial de los primeros o últimos megabytes, y precarga solo con lectura secuencial.
 
 5. **Compartición en Docker (Plex Media Server):**
    - Configuración en `docker-compose.yml` con permisos FUSE (`/dev/fuse`, `SYS_ADMIN`) y propagación de montajes:
@@ -43,7 +43,7 @@
 
 ```env
 # --- FUSE y Directorios ---
-MOUNT_PATH=/mnt/telegram              # Ruta donde se monta el sistema de archivos
+MOUNT_PATH=/mnt/host/media            # Ruta donde se monta el sistema de archivos (carpeta padre en /mnt/host)
 CACHE_DIR=/cache                      # Directorio para metadatos y chunks temporales
 CACHE_SIZE_MB=1024                    # Tamaño máximo de caché temporal de chunks
 
@@ -51,7 +51,6 @@ CACHE_SIZE_MB=1024                    # Tamaño máximo de caché temporal de ch
 TELEGRAM_API_ID=                      # Obtenido en my.telegram.org
 TELEGRAM_API_HASH=                    # Obtenido en my.telegram.org
 TELEGRAM_BOT_TOKENS=                  # Uno o varios tokens separados por comas
-BOT_HELPER_IDLE_TIMEOUT_MINUTES=15    # Inactividad hasta borrar copias privadas
 TELEGRAM_STRING_SESSION=              # String session (si se usa cuenta de usuario)
 TELEGRAM_CHAT_ID=                     # ID del supergrupo (ej: -1001234567890)
 
@@ -62,7 +61,6 @@ INCLUDE_EXTENSIONS=.mkv               # Extensiones a mostrar (por defecto .mkv)
 
 # --- Sincronización y Rendimiento ---
 POLL_INTERVAL_MINUTES=30              # Intervalo de sondeo periódico
-CHUNK_SIZE_KB=1024                    # Tamaño de bloque de lectura MTProto (1024 KB = 1 MB)
 PREFETCH_CHUNKS=16                    # Chunks adyacentes a precargar en lectura secuencial
 ```
 

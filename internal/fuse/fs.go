@@ -20,7 +20,7 @@ import (
 	"github.com/rapejim/sgmount/internal/stream"
 )
 
-// RootNode representa la raíz del sistema de archivos FUSE (/mnt/telegram).
+// RootNode representa la raíz del sistema de archivos FUSE (MOUNT_PATH).
 type RootNode struct {
 	gofuse.Inode
 	metaStore           *cache.MetadataStore

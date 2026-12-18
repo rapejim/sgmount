@@ -73,22 +73,24 @@ RUN test "${SGMOUNT_UID}" != 0 && \
     fi
 
 # Directorios de montaje y caché, propiedad del usuario del proceso. Si se
-# montan carpetas del host encima, esas carpetas deben ser suyas (chown).
-RUN mkdir -p /mnt/telegram /cache && \
-    chown "${SGMOUNT_UID}:${SGMOUNT_GID}" /mnt/telegram /cache
+# montan carpetas del host encima, esas carpetas deben ser suyas (chown). El
+# montaje va en /mnt/host/media: se enlaza la carpeta padre del host en
+# /mnt/host (ver README).
+RUN mkdir -p /mnt/host/media /cache && \
+    chown "${SGMOUNT_UID}:${SGMOUNT_GID}" /mnt/host /mnt/host/media /cache
 
 # Copiar los ejecutables desde la etapa de compilación
 COPY --from=builder /bin/sgmount /usr/local/bin/sgmount
 COPY --from=builder /bin/auth /usr/local/bin/auth
 
-# Definir variables de entorno por defecto
-ENV MOUNT_PATH=/mnt/telegram \
-    CACHE_DIR=/cache \
+# Definir variables de entorno por defecto. MOUNT_PATH no se fija aquí: sin
+# ella, sgmount usa /mnt/host/media, o /mnt/telegram si una instalación
+# anterior la sigue enlazando.
+ENV CACHE_DIR=/cache \
     CACHE_SIZE_MB=1024 \
     PUID=0 \
     PGID=0 \
     POLL_INTERVAL_MINUTES=30 \
-    CHUNK_SIZE_KB=1024 \
     PREFETCH_CHUNKS=16
 
 # Sano si MOUNT_PATH es un montaje de sgmount y responde (SGM-021). Si el
@@ -96,7 +98,9 @@ ENV MOUNT_PATH=/mnt/telegram \
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
     CMD ["/usr/local/bin/sgmount", "healthcheck"]
 
-VOLUME ["/mnt/telegram", "/cache"]
+# Sin VOLUME para el montaje: un volumen anónimo ocultaría el montaje al host
+# si se olvida el bind (SGM-024).
+VOLUME ["/cache"]
 
 USER ${SGMOUNT_UID}:${SGMOUNT_GID}
 

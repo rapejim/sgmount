@@ -14,22 +14,18 @@ func TestValidationWarnings(t *testing.T) {
 		check    func(*Config) bool
 		warn     bool
 	}{
-		{"CHUNK_SIZE_KB", "512", func(c *Config) bool { return c.ChunkSize == 512*1024 }, false},
-		{"CHUNK_SIZE_KB", "4", func(c *Config) bool { return c.ChunkSize == 4*1024 }, false},
-		{"CHUNK_SIZE_KB", "2", func(c *Config) bool { return c.ChunkSize == 1024*1024 }, true},
-		{"CHUNK_SIZE_KB", "12", func(c *Config) bool { return c.ChunkSize == 1024*1024 }, true},
-		{"CHUNK_SIZE_KB", "2048", func(c *Config) bool { return c.ChunkSize == 1024*1024 }, true},
+		// Variables retiradas: se ignoran y se avisa para quitarlas.
+		{"CHUNK_SIZE_KB", "512", func(c *Config) bool { return c.ChunkSize == ChunkSize }, true},
+		{"BOT_HELPER_MIN_CHUNKS", "0", func(c *Config) bool { return c.BotHelperMinChunks == BotHelperMinChunks }, true},
+		{"BOT_HELPER_SCALE_INTERVAL_SECONDS", "0", func(c *Config) bool { return c.BotHelperScaleInterval == BotHelperScaleInterval }, true},
+		{"BOT_HELPER_ERROR_PAUSE_SECONDS", "30", func(c *Config) bool { return c.BotHelperErrorPause == BotHelperErrorPause }, true},
+		{"BOT_HELPER_IDLE_TIMEOUT_MINUTES", "60", func(c *Config) bool { return c.BotHelperIdleTimeout == BotHelperIdleTimeout }, true},
+		{"DISABLE_SUBFOLDERS_FOR_TOPICS", "false", func(c *Config) bool { return true }, true},
 		{"CACHE_SIZE_MB", "2048", func(c *Config) bool { return c.CacheSizeMB == 2048 }, false},
 		{"CACHE_SIZE_MB", "999999", func(c *Config) bool { return c.CacheSizeMB == 1024 }, true},
 		{"CACHE_SIZE_MB", "mucho", func(c *Config) bool { return c.CacheSizeMB == 1024 }, true},
 		{"PREFETCH_CHUNKS", "0", func(c *Config) bool { return c.PrefetchChunks == 0 }, false},
 		{"PREFETCH_CHUNKS", "500", func(c *Config) bool { return c.PrefetchChunks == 16 }, true},
-		{"BOT_HELPER_MIN_CHUNKS", "0", func(c *Config) bool { return c.BotHelperMinChunks == 0 }, false},
-		{"BOT_HELPER_MIN_CHUNKS", "5000", func(c *Config) bool { return c.BotHelperMinChunks == 16 }, true},
-		{"BOT_HELPER_SCALE_INTERVAL_SECONDS", "0", func(c *Config) bool { return c.BotHelperScaleInterval == 0 }, false},
-		{"BOT_HELPER_SCALE_INTERVAL_SECONDS", "999", func(c *Config) bool { return c.BotHelperScaleInterval == 15*time.Second }, true},
-		{"BOT_HELPER_ERROR_PAUSE_SECONDS", "30", func(c *Config) bool { return c.BotHelperErrorPause == 30*time.Second }, false},
-		{"BOT_HELPER_ERROR_PAUSE_SECONDS", "-1", func(c *Config) bool { return c.BotHelperErrorPause == 15*time.Second }, true},
 		{"MAX_CONCURRENT_DOWNLOADS", "4", func(c *Config) bool { return c.MaxDownloads == 4 }, false},
 		{"MAX_CONCURRENT_DOWNLOADS", "0", func(c *Config) bool { return c.MaxDownloads == 8 }, true},
 		{"MAX_CONCURRENT_DOWNLOADS", "100", func(c *Config) bool { return c.MaxDownloads == 8 }, true},
@@ -42,7 +38,6 @@ func TestValidationWarnings(t *testing.T) {
 		{"EXCLUDE_TOPIC_IDS", "1, x, 3", func(c *Config) bool {
 			return c.ExcludeTopicIDs[1] && c.ExcludeTopicIDs[3] && len(c.ExcludeTopicIDs) == 2
 		}, true},
-		{"BOT_HELPER_IDLE_TIMEOUT_MINUTES", "0", func(c *Config) bool { return c.BotHelperIdleTimeout == 15*time.Minute }, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.key+"="+tc.val, func(t *testing.T) {

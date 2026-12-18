@@ -75,6 +75,37 @@ const (
 	fileSuffix       = "_FILE"
 )
 
+// Valores fijos que antes eran configurables. No se han necesitado ajustar en
+// las pruebas de carga y menos variables simplifican la configuración.
+const (
+	// ChunkSize es el tamaño de cada petición upload.getFile: 1 MB, el máximo
+	// que admite Telegram. Uno menor solo multiplica peticiones y FLOOD_WAIT.
+	ChunkSize = 1024 * 1024
+	// BotHelperMinChunks son los chunks de un fichero que descarga el Userbot
+	// antes de reenviarlo a un bot ayudante: las lecturas cortas (análisis de
+	// Plex) no reenvían nada.
+	BotHelperMinChunks = 16
+	// BotHelperScaleInterval es la espera mínima, por fichero, entre añadir un
+	// bot ayudante y el siguiente.
+	BotHelperScaleInterval = 15 * time.Second
+	// BotHelperErrorPause es cuánto se deja de usar un bot tras un fallo.
+	BotHelperErrorPause = 15 * time.Second
+	// BotHelperIdleTimeout es el tiempo sin uso tras el que se borran las
+	// copias de un fichero en los chats de los bots.
+	BotHelperIdleTimeout = 15 * time.Minute
+)
+
+// removedEnvVars son variables que ya no se leen. Si siguen definidas se avisa
+// al arrancar para que se puedan quitar.
+var removedEnvVars = []string{
+	"CHUNK_SIZE_KB",
+	"BOT_HELPER_MIN_CHUNKS",
+	"BOT_HELPER_SCALE_INTERVAL_SECONDS",
+	"BOT_HELPER_ERROR_PAUSE_SECONDS",
+	"BOT_HELPER_IDLE_TIMEOUT_MINUTES",
+	"DISABLE_SUBFOLDERS_FOR_TOPICS",
+}
+
 // secretEnvVars son las variables que ScrubSecretEnv elimina del entorno.
 var secretEnvVars = []string{EnvStringSession, EnvBotTokens}
 
@@ -89,7 +120,6 @@ const (
 // LoadFromEnv lee y valida las variables de entorno, asignando valores por defecto seguros.
 func LoadFromEnv() (*Config, error) {
 	cfg := &Config{
-		MountPath:         getEnvOrDefault("MOUNT_PATH", "/mnt/telegram"),
 		CacheDir:          getEnvOrDefault("CACHE_DIR", "/cache"),
 		APIHash:           strings.TrimSpace(os.Getenv("TELEGRAM_API_HASH")),
 		ExcludeTopicIDs:   make(map[int]bool),
@@ -98,6 +128,17 @@ func LoadFromEnv() (*Config, error) {
 	}
 	// Un valor inválido o fuera de rango usa el valor por defecto y deja un
 	// aviso en el log, en lugar de sustituirse en silencio (SGM-013).
+	mountPath, legacy := ResolveMountPath()
+	cfg.MountPath = mountPath
+	if legacy {
+		cfg.addWarning("MOUNT_PATH no está definida y " + LegacyMountPath + " está enlazada desde el host: se monta ahí por compatibilidad. " +
+			"El punto de montaje por defecto es ahora " + DefaultMountPath + ": enlaza la carpeta padre del host en /mnt/host (ver README, «Migrar a la carpeta padre»)")
+	}
+	for _, name := range removedEnvVars {
+		if _, set := os.LookupEnv(name); set {
+			cfg.addWarning(name + " ya no se usa (su valor es fijo); puedes quitarla de la configuración")
+		}
+	}
 	cfg.CacheSizeMB = cfg.intEnv("CACHE_SIZE_MB", 1024, 64, 65536)
 	cfg.PrefetchChunks = cfg.intEnv("PREFETCH_CHUNKS", 16, 0, 64)
 	cfg.MaxDownloads = cfg.intEnv("MAX_CONCURRENT_DOWNLOADS", 8, 1, 64)
@@ -109,10 +150,10 @@ func LoadFromEnv() (*Config, error) {
 		cfg.addWarning(fmt.Sprintf("CONTENT_TYPE=%q no es válido (shows o movies); se usa shows", os.Getenv("CONTENT_TYPE")))
 		cfg.ContentType = "shows"
 	}
-	cfg.BotHelperIdleTimeout = time.Duration(cfg.intEnv("BOT_HELPER_IDLE_TIMEOUT_MINUTES", 15, 1, 1440)) * time.Minute
-	cfg.BotHelperMinChunks = cfg.intEnv("BOT_HELPER_MIN_CHUNKS", 16, 0, 1024)
-	cfg.BotHelperScaleInterval = time.Duration(cfg.intEnv("BOT_HELPER_SCALE_INTERVAL_SECONDS", 15, 0, 600)) * time.Second
-	cfg.BotHelperErrorPause = time.Duration(cfg.intEnv("BOT_HELPER_ERROR_PAUSE_SECONDS", 15, 0, 600)) * time.Second
+	cfg.BotHelperIdleTimeout = BotHelperIdleTimeout
+	cfg.BotHelperMinChunks = BotHelperMinChunks
+	cfg.BotHelperScaleInterval = BotHelperScaleInterval
+	cfg.BotHelperErrorPause = BotHelperErrorPause
 	// Un tope de 0 es válido: la lectura falla en el acto ante cualquier FLOOD_WAIT.
 	cfg.ReadFloodWaitMax = time.Duration(cfg.intEnv("READ_FLOOD_WAIT_MAX_SECONDS", int(DefaultReadFloodWaitMax/time.Second), 0, 3600)) * time.Second
 	cfg.SyncFloodWaitMax = time.Duration(cfg.intEnv("SYNC_FLOOD_WAIT_MAX_SECONDS", int(DefaultSyncFloodWaitMax/time.Second), 0, 86400)) * time.Second
@@ -171,15 +212,8 @@ func LoadFromEnv() (*Config, error) {
 	// 5. Intervalo de Polling
 	cfg.PollInterval = time.Duration(cfg.intEnv("POLL_INTERVAL_MINUTES", 30, 1, 1440)) * time.Minute
 
-	// 6. Tamaño de Chunks MTProto (por defecto 1024 KB = 1 MB)
-	// Telegram exige límites múltiplos de 4 KB, de hasta 1 MB y que dividan
-	// exactamente 1 MB: 4, 8, 16, …, 1024.
-	chunkKB := cfg.intEnv("CHUNK_SIZE_KB", 1024, 4, 1024)
-	if chunkKB%4 != 0 || 1024%chunkKB != 0 {
-		cfg.addWarning(fmt.Sprintf("CHUNK_SIZE_KB=%d no es válido (4, 8, 16, 32, 64, 128, 256, 512 o 1024); se usa 1024", chunkKB))
-		chunkKB = 1024
-	}
-	cfg.ChunkSize = chunkKB * 1024
+	// 6. Tamaño de chunk: el máximo que admite upload.getFile por petición.
+	cfg.ChunkSize = ChunkSize
 
 	// 7. Parsear EXCLUDE_TOPIC_IDS
 	if rawIDs := os.Getenv("EXCLUDE_TOPIC_IDS"); rawIDs != "" {

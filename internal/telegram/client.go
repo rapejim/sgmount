@@ -1004,7 +1004,7 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 
 // noteUserRead registra en INFO, una vez por fichero, que el Userbot empieza a
 // descargarlo. Vuelve a registrarse si el fichero lleva más de
-// BOT_HELPER_IDLE_TIMEOUT_MINUTES sin descargas (como las copias de los
+// config.BotHelperIdleTimeout sin descargas (como las copias de los
 // ayudantes, que se borran tras ese tiempo).
 func (c *Client) noteUserRead(file *model.FileItem) {
 	idle := c.cfg.BotHelperIdleTimeout

@@ -6,10 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
+	"github.com/rapejim/sgmount/internal/config"
 	fusefs "github.com/rapejim/sgmount/internal/fuse"
 )
 
@@ -69,10 +69,7 @@ func superviseIfInit() (code int, supervised bool) {
 	signal.Stop(sigs)
 
 	code = exitCode(waitErr)
-	mountPath := os.Getenv("MOUNT_PATH")
-	if strings.TrimSpace(mountPath) == "" {
-		mountPath = "/mnt/telegram"
-	}
+	mountPath, _ := config.ResolveMountPath()
 	if fusefs.IsMounted(mountPath) {
 		logger.Warn("El proceso terminó sin desmontar FUSE; se desmonta para que el contenedor pueda reiniciarse",
 			"mount_path", mountPath, "exit_code", code)

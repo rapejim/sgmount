@@ -68,6 +68,11 @@ func main() {
 	// El contenedor no corre como root (SGM-007): sin permiso de escritura en
 	// estas carpetas, fusermount no puede montar y la caché no se guarda.
 	// Mejor fallar al arrancar con la orden chown que hay que ejecutar.
+	// Con la carpeta padre enlazada (MOUNT_PATH por defecto, /mnt/host/media),
+	// la subcarpeta del montaje puede no existir aún: se crea.
+	if err := os.MkdirAll(cfg.MountPath, 0o750); err != nil && !os.IsPermission(err) {
+		slog.Warn("No se pudo crear la carpeta del montaje", "mount_path", cfg.MountPath, "err", err)
+	}
 	for _, dir := range []struct{ what, path string }{
 		{"caché", cfg.CacheDir},
 		{"montaje", cfg.MountPath},

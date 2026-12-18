@@ -41,39 +41,47 @@ cp .env.example .env
 nano .env
 ```
 
-### Tabla de Variables de Entorno
+### Variables de entorno
 
-| Variable | Por Defecto | Descripción |
+Con las variables básicas basta para la mayoría de instalaciones: el resto tiene valores por defecto pensados para funcionar sin tocarlos.
+
+#### Básicas
+
+| Variable | Por defecto | Descripción |
 | :--- | :--- | :--- |
-| `MOUNT_PATH` | `/mnt/telegram` | Ruta interna donde se monta el sistema de archivos FUSE. |
-| `CACHE_DIR` | `/cache` | Ruta para guardar `metadata.json`, el progreso temporal de sincronización (`search_progress.json`) y caché temporal. |
-| `CACHE_SIZE_MB` | `1024` | Tamaño máximo en MB de la caché de chunks en memoria (64–65536). |
+| `TELEGRAM_API_ID` | *(Requerida)* | ID de aplicación obtenido en my.telegram.org. |
+| `TELEGRAM_API_HASH` | *(Requerida)* | Hash de aplicación obtenido en my.telegram.org. |
+| `TELEGRAM_STRING_SESSION_FILE` | *(Recomendada)* | Ruta, dentro del contenedor, a un fichero con la sesión de usuario (p. ej. `/run/secrets/telegram_session`). Hace falta esta o `TELEGRAM_STRING_SESSION`; si están las dos, gana el fichero y se registra un aviso. |
+| `TELEGRAM_STRING_SESSION` | *Alternativa* | Sesión de usuario en una variable de entorno. Funciona, pero es visible con `docker inspect` y se registra un aviso recomendando el fichero. |
+| `TELEGRAM_CHAT_ID` | *(Requerida)* | ID del supergrupo / foro de Telegram (ej: `-1001234567890`). |
+| `TELEGRAM_BOT_TOKENS_FILE` | *Opcional* | Ruta a un fichero con los tokens de bots ayudantes, separados por comas o uno por línea. Tiene precedencia sobre `TELEGRAM_BOT_TOKENS`. Los bots reparten las descargas: el Userbot descarga el principio de cada fichero y, si se sigue leyendo (una reproducción), se lo reenvía a un bot y añade más bots según la demanda. |
+| `TELEGRAM_BOT_TOKENS` | *Opcional* | Tokens de bots ayudantes separados por comas (alternativa menos segura al fichero). |
 | `CONTENT_TYPE` | `shows` | `shows` organiza los archivos en carpetas por tema. `movies` deja las películas sueltas en la raíz y agrupa las partes identificadas por `ptX` o `partX` antes de la extensión en una carpeta con el nombre de su tema. |
 | `PUID` | `0` | Propietario de archivos y carpetas del montaje: **el usuario con el que corre Plex** (en Unraid suele ser `99`). Ver [Quién puede leer el montaje](#quién-puede-leer-el-montaje). |
 | `PGID` | `0` | Grupo de archivos y carpetas del montaje: el grupo de Plex (en Unraid suele ser `100`). |
-| `FILE_MODE` | `0440` | Permisos (octal) de los archivos del montaje. Con `PUID` y `PGID` a `0` el valor por defecto es `0444`. |
-| `DIR_MODE` | `0550` | Permisos (octal) de las carpetas del montaje. Con `PUID` y `PGID` a `0` el valor por defecto es `0555`. |
-| `DEBUG_LOGS` | `false` | Con `true`, muestra trazas detalladas de llamadas MTProto, lecturas FUSE y transferencia de chunks. |
-| `TELEGRAM_API_ID` | *(Requerido)* | ID de aplicación obtenido en my.telegram.org. |
-| `TELEGRAM_API_HASH` | *(Requerido)* | Hash de aplicación obtenido en my.telegram.org. |
-| `TELEGRAM_STRING_SESSION_FILE` | *(Recomendada)* | Ruta, dentro del contenedor, a un fichero con la sesión de usuario (p. ej. `/run/secrets/telegram_session`). Hace falta esta o `TELEGRAM_STRING_SESSION`; si están las dos, gana el fichero y se registra un aviso. |
-| `TELEGRAM_STRING_SESSION` | *Alternativa* | Sesión de usuario en una variable de entorno. Funciona, pero es visible con `docker inspect` y se registra un aviso recomendando el fichero. |
-| `TELEGRAM_BOT_TOKENS_FILE` | *Opcional* | Ruta a un fichero con los tokens de bots ayudantes, separados por comas o uno por línea. Tiene precedencia sobre `TELEGRAM_BOT_TOKENS`. |
-| `TELEGRAM_BOT_TOKENS` | *Opcional* | Tokens de bots ayudantes separados por comas (alternativa menos segura al fichero). El Userbot les envía copias privadas para repartir descargas de chunks. |
-| `BOT_HELPER_MIN_CHUNKS` | `16` | Chunks de un fichero que descarga el Userbot antes de reenviarlo a los bots ayudantes (0–1024). Las lecturas cortas, como las de Plex al analizar la biblioteca, no reenvían nada. Al superarlo, el fichero se reenvía a un solo bot (el que tiene copia de menos ficheros, para repartir la carga), y se añade el siguiente únicamente cuando todos los bots con copia están ocupados con ese fichero. Con `0` se reenvía al primer bot desde el primer chunk. |
-| `BOT_HELPER_SCALE_INTERVAL_SECONDS` | `15` | Segundos mínimos, por fichero, entre añadir un bot ayudante y el siguiente (0–600). Evita que una ráfaga corta de lecturas (precarga, saltos) reparta el fichero entre todos los bots; mientras, las descargas comparten los bots que ya tienen copia. |
-| `BOT_HELPER_ERROR_PAUSE_SECONDS` | `15` | Segundos que se deja de usar un bot ayudante tras un fallo al descargar (0–600). El chunk se pide a otro bot con copia o, si no hay, el fichero se reenvía a otro bot (como mucho un reenvío de este tipo por fichero cada `BOT_HELPER_SCALE_INTERVAL_SECONDS`); el Userbot queda como último recurso y no se le asignan chunks mientras está en `FLOOD_WAIT` si algún bot puede servirlos. No se aplica a un `-503: Timeout` de Telegram, que depende de la parte del fichero y no del bot: esa parte se reintenta tras 1, 2, 4 y 8 s sin pausar a nadie. Un `FLOOD_WAIT` de un bot lo pausa solo lo que dura la espera. |
-| `BOT_HELPER_IDLE_TIMEOUT_MINUTES` | `15` | Minutos sin solicitudes de chunks antes de eliminar las copias de los chats privados con ayudantes (1–1440). |
-| `TELEGRAM_CHAT_ID` | *(Requerido)* | ID del supergrupo / foro de Telegram (ej: `-1001234567890`). |
+| `CACHE_SIZE_MB` | `1024` | Tamaño máximo en MB de la caché de chunks en memoria (64–65536). Más caché sirve los saltos cortos sin pedir nada a Telegram; si la subes, sube también el límite de memoria del contenedor (unas 1,5 veces la caché). |
 | `EXCLUDE_TOPIC_IDS` | *Vacío* | IDs numéricos de temas a excluir separados por comas (ej: `1,2`). |
 | `EXCLUDE_TOPIC_NAMES` | *Vacío* | Nombres de temas a excluir (ej: `General,Normas,Spam`). |
 | `INCLUDE_EXTENSIONS` | `.mkv` | Extensiones permitidas separadas por comas (ej: `.mkv,.mp4`). |
 | `POLL_INTERVAL_MINUTES` | `30` | Minutos entre comprobaciones periódicas de nuevos archivos (1–1440). |
-| `CHUNK_SIZE_KB` | `1024` | Tamaño de bloque MTProto (1024 KB = 1 MB). Valores válidos: 4, 8, 16, 32, 64, 128, 256, 512 o 1024. |
-| `PREFETCH_CHUNKS` | `16` | Máximo de chunks contiguos a precargar (0–64). Solo se precarga cuando un descriptor lleva al menos 2 chunks leídos seguidos, y la ventana crece con la racha hasta este valor: las lecturas aleatorias (como las de ffprobe al escanear) no precargan. |
-| `MAX_CONCURRENT_DOWNLOADS` | `8` | Máximo de descargas de chunks simultáneas de todo el proceso (1–64). La precarga deja libre la cuarta parte de los huecos (al menos uno) para las lecturas y reparte el resto entre los ficheros que precargan a la vez; con `1` no hay precarga. En los bots ayudantes, las lecturas pasan por delante de la precarga. Una lectura que lleva 10 s o más se registra en WARN (`Lectura atascada` mientras sigue en curso y `Lectura lenta` al terminar). Cada descarga de un chunk tiene un tiempo máximo de 30 s; si se agota, se reintenta con otro bot o con el Userbot. Cada 15 minutos con actividad se registra un `Resumen de descargas de Telegram`. |
+
+#### Avanzadas
+
+Solo hace falta tocarlas para adaptar sgmount a un entorno concreto (rutas, permisos, potencia o memoria del servidor).
+
+| Variable | Por defecto | Descripción |
+| :--- | :--- | :--- |
+| `MOUNT_PATH` | `/mnt/host/media` | Ruta, dentro del contenedor, donde se monta el sistema FUSE. Por defecto es la subcarpeta `media` de la carpeta padre que se enlaza en `/mnt/host` (ver [Montaje colgado](#montaje-colgado-transport-endpoint-is-not-connected)). Si no está definida y el contenedor aún enlaza `/mnt/telegram` (instalaciones anteriores a v0.13), se monta ahí con un aviso. |
+| `CACHE_DIR` | `/cache` | Ruta para guardar `metadata.json` y el progreso temporal de sincronización (`search_progress.json`). |
+| `FILE_MODE` | `0440` | Permisos (octal) de los archivos del montaje. Con `PUID` y `PGID` a `0` el valor por defecto es `0444`. |
+| `DIR_MODE` | `0550` | Permisos (octal) de las carpetas del montaje. Con `PUID` y `PGID` a `0` el valor por defecto es `0555`. |
+| `PREFETCH_CHUNKS` | `16` | Máximo de chunks (de 1 MB) contiguos a precargar (0–64). Solo se precarga cuando un descriptor lleva al menos 2 chunks leídos seguidos, y la ventana crece con la racha hasta este valor: las lecturas aleatorias (como las de ffprobe al escanear) no precargan. |
+| `MAX_CONCURRENT_DOWNLOADS` | `8` | Máximo de descargas de chunks simultáneas de todo el proceso (1–64). La precarga deja libre la cuarta parte de los huecos (al menos uno) para las lecturas y reparte el resto entre los ficheros que precargan a la vez; con `1` no hay precarga. Cada bot ayudante descarga un chunk a la vez, así que subirlo ayuda sobre todo si añades bots (unas dos veces el número de cuentas). |
 | `READ_FLOOD_WAIT_MAX_SECONDS` | `60` | Segundos que una lectura puede esperar si Telegram limita las descargas (`FLOOD_WAIT`). Si Telegram pide esperar más, la lectura falla con un error de E/S en lugar de dejar el montaje colgado. Con `0` falla en el acto (0–3600). La precarga nunca espera. |
 | `SYNC_FLOOD_WAIT_MAX_SECONDS` | `900` | Segundos que la sincronización puede esperar por `FLOOD_WAIT` en cada petición. Si se superan, la sincronización se interrumpe y el siguiente ciclo continúa donde se quedó (0–86400). |
+| `DEBUG_LOGS` | `false` | Con `true`, muestra trazas detalladas de llamadas MTProto, lecturas FUSE y transferencia de chunks. Sin activarlo, las lecturas que tardan 10 s o más ya se registran en WARN (`Lectura atascada` y `Lectura lenta`), y cada 15 minutos con actividad se registra un `Resumen de descargas de Telegram`. |
+
+Los chunks son siempre de 1 MB (el máximo que admite Telegram por petición) y el reparto entre bots ayudantes usa valores fijos probados con varias reproducciones a la vez. Las variables `CHUNK_SIZE_KB`, `BOT_HELPER_MIN_CHUNKS`, `BOT_HELPER_SCALE_INTERVAL_SECONDS`, `BOT_HELPER_ERROR_PAUSE_SECONDS`, `BOT_HELPER_IDLE_TIMEOUT_MINUTES` y `DISABLE_SUBFOLDERS_FOR_TOPICS` ya no se usan: si siguen definidas, sgmount lo avisa al arrancar y puedes quitarlas.
 
 Si una variable tiene un valor inválido o fuera de rango, sgmount usa el valor por defecto y lo indica con un aviso (`Aviso de configuración`) al arrancar.
 
@@ -84,8 +92,6 @@ Si una variable tiene un valor inválido o fuera de rango, sgmount usa el valor 
 El archivo `docker-compose.yml` incluido configura tanto `sgmount` como `Plex Media Server`:
 
 ```yaml
-version: '3.8'
-
 services:
   sgmount:
     build:
@@ -116,19 +122,21 @@ services:
     pids_limit: 512
     mem_limit: 1536m        # por encima de CACHE_SIZE_MB (caché en RAM)
     volumes:
-      # Propagación bidireccional rshared obligatoria para FUSE
+      # Carpeta padre exclusiva, con propagación rshared obligatoria para
+      # FUSE. El montaje aparece en /mnt/media/sgmount/media.
       - type: bind
-        source: /mnt/media/telegram
-        target: /mnt/telegram
+        source: /mnt/media/sgmount
+        target: /mnt/host
         bind:
           propagation: rshared
       - ./cache:/cache
 
   plex:
-    image: lscr.io/linuxserver/plex:latest
+    image: lscr.io/linuxserver/plex:1.43.6.11212-fa660d0cd-ls338   # versión fijada
     container_name: plex
     restart: unless-stopped
-    network_mode: host
+    ports:
+      - "32400:32400/tcp"   # red bridge; network_mode: host si necesitas GDM/DLNA
     environment:
       - PUID=99    # los mismos que sgmount (.env)
       - PGID=100
@@ -136,10 +144,11 @@ services:
       - VERSION=docker
     volumes:
       - ./plex/config:/config
-      # Recibe el montaje FUSE del host con propagación rslave
+      # Recibe el montaje FUSE del host con propagación rslave, en solo lectura
       - type: bind
-        source: /mnt/media/telegram
+        source: /mnt/media/sgmount/media
         target: /media/telegram
+        read_only: true
         bind:
           propagation: rslave
     depends_on:
@@ -156,8 +165,8 @@ secrets:
 
 1. **Crear los directorios en el host**, propiedad del usuario del contenedor (`SGMOUNT_UID:SGMOUNT_GID`, por defecto `99:100`; el host no necesita tener ese usuario):
    ```bash
-   sudo mkdir -p /mnt/media/telegram ./cache ./secrets
-   sudo chown -R 99:100 /mnt/media/telegram ./cache ./secrets
+   sudo mkdir -p /mnt/media/sgmount/media ./cache ./secrets
+   sudo chown -R 99:100 /mnt/media/sgmount ./cache ./secrets
    ```
 2. **Guardar la sesión como secret** en `./secrets/telegram_session` con permisos `0600` y propiedad `99:100` (ver [Generación de la sesión](#generación-de-la-sesión-de-usuario); si ya la tienes en el `.env`, sigue [Migrar desde la variable de entorno](#migrar-desde-la-variable-de-entorno)).
 3. **Iniciar los contenedores:**
@@ -177,11 +186,11 @@ La plantilla de Community Applications está en [`unraid/sgmount.xml`](unraid/sg
 https://raw.githubusercontent.com/rapejim/sgmount/main/unraid/sgmount.xml
 ```
 
-La plantilla usa `rapejim/sgmount:latest` desde Docker Hub (la última release; ver [Versiones e imágenes publicadas](#versiones-e-imágenes-publicadas) para fijar una versión o un digest), habilita FUSE (`/dev/fuse`, `SYS_ADMIN` y `apparmor:unconfined`) y enlaza el Host Path elegido a `/mnt/telegram` en lectura/escritura con propagación `rshared`. El Host Path inicial es `/mnt/user/telegram`; puedes cambiarlo al instalar. La caché persistente se guarda inicialmente en `/mnt/user/appdata/sgmount/cache`.
+La plantilla usa `rapejim/sgmount:latest` desde Docker Hub (la última release; ver [Versiones e imágenes publicadas](#versiones-e-imágenes-publicadas) para fijar una versión o un digest), habilita FUSE (`/dev/fuse`, `SYS_ADMIN` y `apparmor:unconfined`) y enlaza la carpeta padre elegida (*Mount parent folder*) a `/mnt/host` en lectura/escritura con propagación `rshared`. El montaje aparece en su subcarpeta `media`: con el valor inicial, `/mnt/user/sgmount/media`. Esa carpeta padre debe ser exclusiva de sgmount (no uses `/mnt/user` directamente). En el contenedor de Plex, enlaza `/mnt/user/sgmount/media` con *Access Mode* **Read Only - Slave**. La caché persistente se guarda inicialmente en `/mnt/user/appdata/sgmount/cache`.
 
-Los campos `PUID` y `PGID` determinan el propietario y grupo que FUSE reporta para los archivos y carpetas montados. La plantilla propone `99` (`nobody`) y `100` (`users`), valores habituales en Unraid; cámbialos si tus aplicaciones usan otros IDs. El proceso **no** corre como root: usa el usuario sin privilegios `99:100` de la imagen (ver [Seguridad del contenedor](#seguridad-del-contenedor)), así que la carpeta de montaje, la de caché y la de secretos del host deben pertenecer a `99:100`.
+Los campos `PUID` y `PGID` determinan el propietario y grupo que FUSE reporta para los archivos y carpetas montados. La plantilla propone `99` (`nobody`) y `100` (`users`), valores habituales en Unraid; cámbialos si tus aplicaciones usan otros IDs. El proceso **no** corre como root: usa el usuario sin privilegios `99:100` de la imagen (ver [Seguridad del contenedor](#seguridad-del-contenedor)), así que la carpeta padre del montaje, la de caché y la de secretos del host deben pertenecer a `99:100`.
 
-Rellena `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` y `TELEGRAM_CHAT_ID` antes de iniciar el contenedor. Para la sesión de usuario, la plantilla monta en solo lectura la carpeta de secretos (`/mnt/user/appdata/sgmount/secrets` → `/secrets`): guarda en ella la sesión en un fichero `telegram_session` con permisos `0600` y pon `/secrets/telegram_session` en *Telegram user session file* (`TELEGRAM_STRING_SESSION_FILE`), dejando vacío *Telegram user session*. Pegar la sesión directamente en *Telegram user session* sigue funcionando, pero es menos seguro (ver [Seguridad de la sesión](#seguridad-de-la-sesión)). Los tokens de bots pueden ir igual en `/secrets/telegram_bot_tokens` con *Helper bot tokens file*. Los bots ayudantes son opcionales. El montaje FUSE aparecerá en la ruta de host indicada y puede compartirse con otros contenedores que monten esa misma ruta con propagación de entrada adecuada.
+Rellena `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` y `TELEGRAM_CHAT_ID` antes de iniciar el contenedor. Para la sesión de usuario, la plantilla monta en solo lectura la carpeta de secretos (`/mnt/user/appdata/sgmount/secrets` → `/secrets`): guarda en ella la sesión en un fichero `telegram_session` con permisos `0600` y pon `/secrets/telegram_session` en *Telegram user session file* (`TELEGRAM_STRING_SESSION_FILE`), dejando vacío *Telegram user session*. Pegar la sesión directamente en *Telegram user session* sigue funcionando, pero es menos seguro (ver [Seguridad de la sesión](#seguridad-de-la-sesión)). Los tokens de bots pueden ir igual en `/secrets/telegram_bot_tokens` con *Helper bot tokens file*. Los bots ayudantes son opcionales. El montaje FUSE aparecerá en la subcarpeta `media` de la carpeta padre y puede compartirse con otros contenedores que monten esa ruta con propagación de entrada (`slave`).
 
 ---
 
@@ -247,17 +256,17 @@ Las carpetas y ficheros que el contenedor usa en el host deben pertenecer a `99:
 
 ```bash
 # Unraid (rutas por defecto de la plantilla)
-chown -R 99:100 /mnt/user/telegram /mnt/user/appdata/sgmount
+chown -R 99:100 /mnt/user/sgmount /mnt/user/appdata/sgmount
 chmod 600 /mnt/user/appdata/sgmount/secrets/*
 
 # Docker Compose (rutas de docker-compose.yml)
-sudo chown -R 99:100 /mnt/media/telegram ./cache ./secrets
+sudo chown -R 99:100 /mnt/media/sgmount ./cache ./secrets
 chmod 600 ./secrets/*
 ```
 
 En Unraid, además, edita el contenedor (las plantillas ya instaladas no se actualizan solas):
 
-1. En la ruta *Telegram mount path* (`/mnt/telegram`), cambia *Access Mode* a **Read/Write - Shared**. Antes era *Read Only - Shared*, que como root funcionaba, pero `fusermount3` exige permiso de escritura en el punto de montaje y sin él no monta.
+1. En la ruta del montaje, cambia *Access Mode* a **Read/Write - Shared**. Antes era *Read Only - Shared*, que como root funcionaba, pero `fusermount3` exige permiso de escritura en el punto de montaje y sin él no monta.
 2. Sustituye *Extra Parameters* por el de la plantilla actual:
 
 ```text
@@ -274,26 +283,24 @@ Si sgmount termina sin desmontar, el montaje queda colgado en el host y **Docker
 - **Parada con Plex usando el montaje**: si el desmontaje normal falla porque hay ficheros abiertos, se hace un desmontaje perezoso.
 - **HEALTHCHECK**: la imagen comprueba que el montaje existe y responde; Docker y Unraid muestran el contenedor como `unhealthy` si no.
 
-Lo que no puede evitar es que se mate el contenedor de golpe (`docker kill`, o una parada que supera el tiempo de espera de Docker, 10 s por defecto). En ese caso, desmonta a mano en el host y arranca de nuevo:
+- **Contenedor matado de golpe** (`docker kill`, o una parada que supera el tiempo de espera de Docker, 10 s por defecto): por eso se enlaza la **carpeta padre** del montaje en `/mnt/host` y se monta en su subcarpeta (`MOUNT_PATH=/mnt/host/media`, el valor por defecto). Docker no comprueba la ruta colgada al arrancar y sgmount la desmonta él mismo.
+
+La carpeta padre debe ser exclusiva de sgmount (no uses `/mnt/user` en Unraid): el contenedor tiene acceso de escritura a todo su contenido.
+
+Si enlazas directamente el punto de montaje (como en versiones anteriores, en `/mnt/telegram`), un `docker kill` lo deja colgado y hay que desmontarlo a mano en el host antes de arrancar de nuevo:
 
 ```bash
 sudo fusermount3 -uz /mnt/media/telegram || sudo umount -l /mnt/media/telegram
 ```
 
-Si quieres que también ese caso se recupere solo, monta en el contenedor la **carpeta padre** del punto de montaje y apunta `MOUNT_PATH` a la subcarpeta. Docker no comprueba entonces la ruta colgada y sgmount la desmonta al arrancar. Por ejemplo, con el montaje en `/docker/sgmount/media` en el host:
+### Migrar a la carpeta padre (desde v0.12 o anteriores)
 
-```yaml
-    environment:
-      - MOUNT_PATH=/mnt/host/media
-    volumes:
-      - type: bind
-        source: /docker/sgmount        # carpeta padre, propiedad de 99:100
-        target: /mnt/host
-        bind:
-          propagation: rshared
-```
+Hasta v0.12, el punto de montaje por defecto era `/mnt/telegram` y se enlazaba directamente. Desde v0.13 es `/mnt/host/media` y se enlaza la carpeta padre. Si actualizas sin cambiar nada, sgmount detecta que `/mnt/telegram` sigue enlazada, monta ahí como antes y avisa al arrancar. Para migrar, con los contenedores parados:
 
-La carpeta padre debe ser exclusiva de sgmount (no uses `/mnt/user` en Unraid): el contenedor tiene acceso de escritura a todo su contenido.
+1. Crea una carpeta padre exclusiva de sgmount, propiedad de `99:100` (p. ej. `/mnt/media/sgmount` o, en Unraid, `/mnt/user/sgmount`).
+2. En sgmount, sustituye el enlace de `/mnt/telegram` por uno de esa carpeta a `/mnt/host` (`rshared`; en Unraid, *Read/Write - Shared*) y quita `MOUNT_PATH` si la tenías definida.
+3. En Plex, apunta su enlace a la subcarpeta `media` de esa carpeta (p. ej. `/mnt/media/sgmount/media`), en solo lectura con propagación `rslave` (en Unraid, *Read Only - Slave*). La ruta dentro de Plex no cambia, así que la biblioteca sigue igual.
+4. Quita del `.env` o de la plantilla las variables que ya no se usan (sgmount las lista al arrancar): `CHUNK_SIZE_KB`, `BOT_HELPER_MIN_CHUNKS`, `BOT_HELPER_SCALE_INTERVAL_SECONDS`, `BOT_HELPER_ERROR_PAUSE_SECONDS`, `BOT_HELPER_IDLE_TIMEOUT_MINUTES` y `DISABLE_SUBFOLDERS_FOR_TOPICS`.
 
 ## Seguridad de la sesión
 
@@ -352,6 +359,14 @@ Una vez los contenedores estén corriendo:
 5. **Recomendaciones para reducir el tráfico con Telegram:** cada fichero que Plex analiza se descarga en parte desde Telegram, y un tráfico alto provoca límites de peticiones (`FLOOD_WAIT`). Conviene desactivar o limitar las tareas de Plex que más leen:
    - En *Ajustes → Biblioteca*: desactiva *"Actualizar mi biblioteca periódicamente"* o usa un intervalo largo, y desactiva *"Generar miniaturas de vista previa de vídeo"* y la generación de miniaturas de capítulos.
    - En *Ajustes → Biblioteca* y en las *Tareas programadas*: desactiva la detección de intros y de créditos y el análisis profundo de medios.
+
+### Plex analiza contenido no confiable
+
+Plex procesa con `ffprobe` (y al reproducir, con su transcodificador) los ficheros que suben los miembros del grupo de Telegram: es entrada no confiable. Un fichero malicioso podría aprovechar un fallo de esas herramientas. Para reducir el riesgo:
+
+- Restringe quién puede subir ficheros al grupo (solo administradores o miembros de confianza).
+- Mantén Plex actualizado, pero con una versión fijada que actualices a propósito (el `docker-compose.yml` de ejemplo no usa `latest`).
+- Monta la biblioteca en Plex en solo lectura y, si no necesitas el descubrimiento en la red local, usa red `bridge` con solo el puerto 32400 publicado, como en el ejemplo.
 
 ### Nombres de carpetas y ficheros
 

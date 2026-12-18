@@ -41,7 +41,7 @@ type helperFileState struct {
 	// o no el ID resultante: la limpieza debe revisarlos todos.
 	attempted map[*Client]struct{}
 	// chunks son los chunks pedidos desde que se creó el estado (se retira
-	// tras BOT_HELPER_IDLE_TIMEOUT_MINUTES sin uso).
+	// tras config.BotHelperIdleTimeout sin uso).
 	chunks int
 	// busy son las descargas en curso de cada bot para este fichero.
 	busy map[*Client]int
@@ -54,7 +54,7 @@ type helperFileState struct {
 	// lastCopyAt es cuándo recibió su copia el último bot añadido.
 	lastCopyAt time.Time
 	// lastUrgentAt es cuándo se lanzó el último reenvío urgente tras un fallo:
-	// como mucho uno cada BOT_HELPER_SCALE_INTERVAL_SECONDS.
+	// como mucho uno cada config.BotHelperScaleInterval.
 	lastUrgentAt time.Time
 	active       int
 	lastUsed     time.Time
@@ -495,14 +495,14 @@ func (c *Client) downloaderName() string {
 // fetchChunkWithHelper descarga un chunk repartiendo la carga entre el Userbot
 // y los bots ayudantes, reenviando el fichero a los bots solo cuando hace falta:
 //
-//  1. Mientras el fichero lleva BOT_HELPER_MIN_CHUNKS chunks o menos en el
+//  1. Mientras el fichero lleva config.BotHelperMinChunks chunks o menos en el
 //     periodo de inactividad, lo descarga el Userbot. Así las lecturas cortas
 //     (ffprobe al analizar la biblioteca) no reenvían nada.
 //  2. Al superarlo, se reenvía a un bot y, mientras llega la copia, el chunk
 //     lo descarga el Userbot para no hacer esperar a la lectura.
 //  3. Se añade otro bot solo si llega una petición, todos los bots con copia
 //     están ocupados descargando ese fichero y han pasado
-//     BOT_HELPER_SCALE_INTERVAL_SECONDS desde que llegó la última copia.
+//     config.BotHelperScaleInterval desde que llegó la última copia.
 //
 // Los fallos se tratan según su causa:
 //
@@ -511,10 +511,10 @@ func (c *Client) downloaderName() string {
 //     sin pausar el bot ni reenviar el fichero (ver retryTransientChunk).
 //   - Un FLOOD_WAIT del bot lo pausa solo lo que dure la espera, y el chunk lo
 //     descarga otro bot con copia o el Userbot, sin reenvíos urgentes.
-//   - Cualquier otro fallo pausa el bot BOT_HELPER_ERROR_PAUSE_SECONDS y el
+//   - Cualquier otro fallo pausa el bot config.BotHelperErrorPause y el
 //     chunk se pide a otro bot con copia; si no hay, se reenvía a otro bot
 //     (como mucho un reenvío urgente por fichero cada
-//     BOT_HELPER_SCALE_INTERVAL_SECONDS). El Userbot es el último recurso, y
+//     config.BotHelperScaleInterval). El Userbot es el último recurso, y
 //     si está en FLOOD_WAIT no se le asigna un chunk que pueda descargar un bot.
 //
 // Los reenvíos corren en segundo plano, de uno en uno por fichero.
@@ -658,7 +658,7 @@ func (c *Client) fetchChunkWithUserRetry(ctx context.Context, file *model.FileIt
 }
 
 // pauseHelper deja de asignar chunks y ficheros al bot durante d
-// (BOT_HELPER_ERROR_PAUSE_SECONDS del Userbot).
+// (config.BotHelperErrorPause del Userbot).
 func (c *Client) pauseHelper(d time.Duration) {
 	c.helperPausedUntil.Store(time.Now().Add(d).UnixNano())
 }
@@ -698,7 +698,7 @@ func (c *Client) pickHelper(file *model.FileItem, tag string) (*helperFileState,
 
 // retryHelper libera la reserva de failed (nil si descargaba el Userbot) y
 // elige quién reintenta el mismo chunk. urgent permite reenviar a otro bot sin
-// esperar BOT_HELPER_SCALE_INTERVAL_SECONDS (ver chooseHelper).
+// esperar config.BotHelperScaleInterval (ver chooseHelper).
 func (c *Client) retryHelper(file *model.FileItem, state *helperFileState, failed *Client, urgent bool) (*Client, *helperLocation) {
 	c.helperMu.Lock()
 	defer c.helperMu.Unlock()
@@ -712,7 +712,7 @@ func (c *Client) retryHelper(file *model.FileItem, state *helperFileState, faile
 
 // chooseHelper elige, con helperMu tomado, quién descarga el siguiente chunk de
 // state y reserva el bot elegido (busy). Ignora los bots en pausa. urgent
-// permite reenviar a otro bot sin esperar BOT_HELPER_SCALE_INTERVAL_SECONDS.
+// permite reenviar a otro bot sin esperar config.BotHelperScaleInterval.
 func (c *Client) chooseHelper(file *model.FileItem, state *helperFileState, urgent bool) (*Client, *helperLocation) {
 	now := time.Now()
 	// El bot con copia, disponible, menos ocupado con este fichero.
@@ -727,7 +727,7 @@ func (c *Client) chooseHelper(file *model.FileItem, state *helperFileState, urge
 		return best, state.locations[best]
 	}
 	// Ningún bot con copia está libre: se añade otro, si queda alguno. Salvo
-	// para el primero, se espera BOT_HELPER_SCALE_INTERVAL_SECONDS desde que
+	// para el primero, se espera config.BotHelperScaleInterval desde que
 	// llegó la última copia, para que una ráfaga corta (precarga, saltos) no
 	// reparta el fichero entre todos. Tras un fallo (urgent) no se espera,
 	// pero solo se permite un reenvío urgente por fichero en ese intervalo:
