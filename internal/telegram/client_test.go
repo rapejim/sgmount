@@ -118,18 +118,47 @@ func TestResetReadyAllowsAnotherStartupAttempt(t *testing.T) {
 	}
 }
 
+var parallelismTestFile = &model.FileItem{ID: 77, FileName: "p.mkv"}
+
+// withTwoCopies registra que los dos bots de client tienen copia del fichero.
+func withTwoCopies(client *Client, bots []*Client) {
+	client.helperMu.Lock()
+	defer client.helperMu.Unlock()
+	client.helperFiles[parallelismTestFile.ID] = &helperFileState{locations: map[*Client]*helperLocation{bots[0]: {}, bots[1]: {}}}
+}
+
 func TestHelperParallelismWaitsForReadyPublication(t *testing.T) {
 	client := NewClient(&config.Config{})
 	client.botHelpers = true
 	client.helperBots = []*Client{{}, {}}
+	withTwoCopies(client, client.helperBots)
 
-	if got := client.HelperParallelism(); got != 1 {
+	if got := client.HelperParallelism(parallelismTestFile); got != 1 {
 		t.Fatalf("HelperParallelism() before ready = %d, want 1", got)
 	}
 
 	client.markReady(nil)
-	if got := client.HelperParallelism(); got != 2 {
+	if got := client.HelperParallelism(parallelismTestFile); got != 2 {
 		t.Fatalf("HelperParallelism() after ready = %d, want 2", got)
+	}
+}
+
+// Sin copias del fichero en los bots (o con una sola) la precarga no va en
+// paralelo: cada chunk lo descargaría el mismo bot o el Userbot.
+func TestHelperParallelismCountsCopiesOfTheFile(t *testing.T) {
+	client := NewClient(&config.Config{})
+	client.botHelpers = true
+	client.helperBots = []*Client{{}, {}, {}}
+	client.markReady(nil)
+	if got := client.HelperParallelism(parallelismTestFile); got != 1 {
+		t.Fatalf("sin copias: HelperParallelism() = %d, want 1", got)
+	}
+	withTwoCopies(client, client.helperBots)
+	if got := client.HelperParallelism(parallelismTestFile); got != 2 {
+		t.Fatalf("con 2 copias: HelperParallelism() = %d, want 2", got)
+	}
+	if got := client.HelperParallelism(&model.FileItem{ID: 1}); got != 1 {
+		t.Fatalf("otro fichero: HelperParallelism() = %d, want 1", got)
 	}
 }
 
@@ -137,11 +166,12 @@ func TestHelperParallelismIsOneAfterSessionEnds(t *testing.T) {
 	client := NewClient(&config.Config{})
 	client.botHelpers = true
 	client.helperBots = []*Client{{}, {}}
+	withTwoCopies(client, client.helperBots)
 	client.markReady(nil)
 
 	client.finishStart(nil)
 
-	if got := client.HelperParallelism(); got != 1 {
+	if got := client.HelperParallelism(parallelismTestFile); got != 1 {
 		t.Fatalf("HelperParallelism() after session end = %d, want 1", got)
 	}
 }
@@ -152,23 +182,25 @@ func TestHelperParallelismIsOneAfterSessionEnds(t *testing.T) {
 // -race` detecta aquí la carrera sobre botHelpers y helperBots.
 func TestConcurrentHelperParallelismAndReadyPublication(t *testing.T) {
 	client := NewClient(&config.Config{})
+	bots := []*Client{{}, {}}
+	withTwoCopies(client, bots)
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		client.helperBots = []*Client{{}, {}}
+		client.helperBots = bots
 		client.botHelpers = true
 		client.markReady(nil)
 	}()
 
 	for i := 0; i < 1000; i++ {
-		got := client.HelperParallelism()
+		got := client.HelperParallelism(parallelismTestFile)
 		if got != 1 && got != 2 {
 			t.Fatalf("HelperParallelism() = %d, want 1 before readiness or 2 after", got)
 		}
 	}
 	<-done
-	if got := client.HelperParallelism(); got != 2 {
+	if got := client.HelperParallelism(parallelismTestFile); got != 2 {
 		t.Fatalf("HelperParallelism() after publication = %d, want 2", got)
 	}
 }

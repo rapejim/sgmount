@@ -28,9 +28,10 @@ type RootNode struct {
 	chunkSize           int
 	prefetchChunks      int
 	fetcher             stream.ChunkFetcherFunc
-	prefetchParallelism func() int
+	prefetchParallelism func(*model.FileItem) int
 	movieMode           bool
 	modes               Modes
+	limiter             *stream.Limiter
 }
 
 // Modes son los permisos de los ficheros y carpetas del montaje (SGM-008). Con
@@ -42,6 +43,10 @@ type Modes struct {
 
 // DefaultModes deja leer solo al propietario y al grupo.
 var DefaultModes = Modes{File: 0440, Dir: 0550}
+
+// SetLimiter fija el límite global de descargas de chunks (SGM-016). Debe
+// llamarse antes de montar.
+func (r *RootNode) SetLimiter(l *stream.Limiter) { r.limiter = l }
 
 // SetModes fija los permisos que publicará el montaje. Debe llamarse antes de
 // montar.
@@ -55,9 +60,9 @@ func NewRootNode(
 	prefetchChunks int,
 	fetcher stream.ChunkFetcherFunc,
 	movieMode bool,
-	parallelism ...func() int,
+	parallelism ...func(*model.FileItem) int,
 ) *RootNode {
-	var getParallelism func() int
+	var getParallelism func(*model.FileItem) int
 	if len(parallelism) > 0 {
 		getParallelism = parallelism[0]
 	}
@@ -147,6 +152,7 @@ func (r *RootNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) 
 		fetcher:             r.fetcher,
 		prefetchParallelism: r.prefetchParallelism,
 		modes:               r.modes,
+		limiter:             r.limiter,
 	}
 
 	ch := r.NewInode(ctx, topicNode, gofuse.StableAttr{
@@ -170,7 +176,7 @@ func (r *RootNode) newFileNode(file *model.FileItem) *FileNode {
 	return &FileNode{
 		file: file, chunkSize: r.chunkSize, prefetchChunks: r.prefetchChunks,
 		chunkCache: r.chunkCache, fetcher: r.fetcher, prefetchParallelism: r.prefetchParallelism,
-		modes: r.modes,
+		modes: r.modes, limiter: r.limiter,
 	}
 }
 
@@ -183,8 +189,9 @@ type TopicNode struct {
 	chunkSize           int
 	prefetchChunks      int
 	fetcher             stream.ChunkFetcherFunc
-	prefetchParallelism func() int
+	prefetchParallelism func(*model.FileItem) int
 	modes               Modes
+	limiter             *stream.Limiter
 }
 
 var _ = (gofuse.NodeReaddirer)((*TopicNode)(nil))
@@ -238,6 +245,7 @@ func (tn *TopicNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut
 		fetcher:             tn.fetcher,
 		prefetchParallelism: tn.prefetchParallelism,
 		modes:               tn.modes,
+		limiter:             tn.limiter,
 	}
 
 	ch := tn.NewInode(ctx, fileNode, gofuse.StableAttr{
@@ -256,8 +264,9 @@ type FileNode struct {
 	prefetchChunks      int
 	chunkCache          *cache.MemoryChunkCache
 	fetcher             stream.ChunkFetcherFunc
-	prefetchParallelism func() int
+	prefetchParallelism func(*model.FileItem) int
 	modes               Modes
+	limiter             *stream.Limiter
 
 	readerMu sync.Mutex
 	reader   *stream.FileReader
@@ -287,17 +296,29 @@ func (fn *FileNode) Open(ctx context.Context, flags uint32) (gofuse.FileHandle, 
 			fn.prefetchChunks,
 			fn.chunkCache,
 			fn.fetcher,
-			fn.prefetchParallelism,
+			fn.fileParallelism(),
 		)
+		fn.reader.SetLimiter(fn.limiter)
 	}
 	fn.readerMu.Unlock()
 
-	return &FileHandle{reader: fn.reader}, fuse.FOPEN_KEEP_CACHE, 0
+	return &FileHandle{reader: fn.reader, access: &stream.Access{}}, fuse.FOPEN_KEEP_CACHE, 0
+}
+
+// fileParallelism adapta prefetchParallelism, que depende del fichero (bots
+// con copia de este fichero), a la firma que espera stream.
+func (fn *FileNode) fileParallelism() func() int {
+	if fn.prefetchParallelism == nil {
+		return nil
+	}
+	file := fn.file
+	return func() int { return fn.prefetchParallelism(file) }
 }
 
 // FileHandle maneja las llamadas de lectura Read() desde el kernel de Linux.
 type FileHandle struct {
 	reader *stream.FileReader
+	access *stream.Access // patrón de acceso de este descriptor (SGM-016)
 }
 
 var _ = (gofuse.FileReader)((*FileHandle)(nil))
@@ -320,7 +341,7 @@ func (fh *FileHandle) Read(ctx context.Context, dest []byte, off int64) (result 
 		}
 	}()
 	slog.Debug("Petición de lectura FUSE", "offset", off, "requested_bytes", len(dest))
-	n, err := fh.reader.ReadAtContext(ctx, dest, off)
+	n, err := fh.reader.ReadAtAccess(ctx, dest, off, fh.access)
 	if err != nil && n == 0 {
 		if errors.Is(err, floodwait.ErrExceeded) {
 			// Es lo que Plex verá como error de lectura: se registra siempre.
@@ -356,7 +377,9 @@ func Mount(
 	fileUID uint32,
 	fileGID uint32,
 ) (*fuse.Server, error) {
-	if err := os.MkdirAll(mountPoint, 0755); err != nil {
+	// El montaje FUSE tapa este directorio y aplica sus propios permisos; 0755
+	// solo afecta al directorio vacío cuando no está montado.
+	if err := os.MkdirAll(mountPoint, 0755); err != nil { // #nosec G301 -- ver arriba
 		return nil, fmt.Errorf("no se pudo crear el punto de montaje %s: %w", mountPoint, err)
 	}
 

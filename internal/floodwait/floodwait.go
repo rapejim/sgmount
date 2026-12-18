@@ -49,10 +49,34 @@ func (e *Error) Is(target error) bool { return target == ErrExceeded }
 func (e *Error) Unwrap() error { return e.Err }
 
 // IsSkipped informa de si err es un FLOOD_WAIT que no se esperó solo porque la
-// petición no admitía esperas.
+// petición no admitía esperas, o un error temporal que esa petición cedió sin
+// reintentar (Defer).
 func IsSkipped(err error) bool {
 	var floodErr *Error
-	return errors.As(err, &floodErr) && floodErr.Skipped
+	if errors.As(err, &floodErr) && floodErr.Skipped {
+		return true
+	}
+	var deferred *deferredError
+	return errors.As(err, &deferred)
+}
+
+// deferredError es un error temporal que una petición sin esperas (precarga)
+// no reintentó: quien comparta la descarga y pueda esperar debe reintentarla.
+type deferredError struct{ err error }
+
+func (e *deferredError) Error() string {
+	return e.err.Error() + " (la petición no admite esperas para reintentarlo)"
+}
+
+func (e *deferredError) Unwrap() error { return e.err }
+
+// Defer marca err como un error temporal que no se reintentó porque la
+// petición no admitía esperas. IsSkipped y RetryableBy lo reconocen.
+func Defer(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &deferredError{err: err}
 }
 
 // RetryableBy informa de si quien llama con ctx debe reintentar como líder una

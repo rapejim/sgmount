@@ -18,6 +18,7 @@ import (
 	fusefs "github.com/rapejim/sgmount/internal/fuse"
 	"github.com/rapejim/sgmount/internal/model"
 	"github.com/rapejim/sgmount/internal/runtimeenv"
+	"github.com/rapejim/sgmount/internal/stream"
 	"github.com/rapejim/sgmount/internal/telegram"
 )
 
@@ -109,6 +110,9 @@ func main() {
 		tgClient.HelperParallelism,
 	)
 	rootNode.SetModes(fusefs.Modes{File: cfg.FileMode, Dir: cfg.DirMode})
+	downloadLimiter := stream.NewLimiter(cfg.MaxDownloads)
+	rootNode.SetLimiter(downloadLimiter)
+	slog.Info("Límites de descarga", "max_descargas_simultaneas", cfg.MaxDownloads, "precarga_max_chunks", cfg.PrefetchChunks)
 	slog.Info("Permisos del montaje", "uid", cfg.FileUID, "gid", cfg.FileGID,
 		"file_mode", fmt.Sprintf("%#o", cfg.FileMode), "dir_mode", fmt.Sprintf("%#o", cfg.DirMode))
 	server, err := fusefs.Mount(cfg.MountPath, rootNode, cfg.FileUID, cfg.FileGID)
@@ -124,6 +128,9 @@ func main() {
 	// 4. Inicializar Cliente Telegram MTProto
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
+	// Resumen periódico de descargas (SGM-016), solo si hubo actividad.
+	go downloadLimiter.LogStats(ctx, downloadStatsInterval)
 
 	// Manejo de señales de terminación para desmontaje limpio
 	sigChan := make(chan os.Signal, 1)
@@ -423,6 +430,9 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 	}
 	return nil
 }
+
+// downloadStatsInterval es cada cuánto se registra el resumen de descargas.
+const downloadStatsInterval = 15 * time.Minute
 
 var moviePartSuffix = regexp.MustCompile(`(?i)(?:\s|[._-])(?:pt|part)\d+$`)
 

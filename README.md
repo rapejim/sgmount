@@ -60,6 +60,9 @@ nano .env
 | `TELEGRAM_STRING_SESSION` | *Alternativa* | Sesión de usuario en una variable de entorno. Funciona, pero es visible con `docker inspect` y se registra un aviso recomendando el fichero. |
 | `TELEGRAM_BOT_TOKENS_FILE` | *Opcional* | Ruta a un fichero con los tokens de bots ayudantes, separados por comas o uno por línea. Tiene precedencia sobre `TELEGRAM_BOT_TOKENS`. |
 | `TELEGRAM_BOT_TOKENS` | *Opcional* | Tokens de bots ayudantes separados por comas (alternativa menos segura al fichero). El Userbot les envía copias privadas para repartir descargas de chunks. |
+| `BOT_HELPER_MIN_CHUNKS` | `16` | Chunks de un fichero que descarga el Userbot antes de reenviarlo a los bots ayudantes (0–1024). Las lecturas cortas, como las de Plex al analizar la biblioteca, no reenvían nada. Al superarlo, el fichero se reenvía a un solo bot (el que tiene copia de menos ficheros, para repartir la carga), y se añade el siguiente únicamente cuando todos los bots con copia están ocupados con ese fichero. Con `0` se reenvía al primer bot desde el primer chunk. |
+| `BOT_HELPER_SCALE_INTERVAL_SECONDS` | `15` | Segundos mínimos, por fichero, entre añadir un bot ayudante y el siguiente (0–600). Evita que una ráfaga corta de lecturas (precarga, saltos) reparta el fichero entre todos los bots; mientras, las descargas comparten los bots que ya tienen copia. |
+| `BOT_HELPER_ERROR_PAUSE_SECONDS` | `15` | Segundos que se deja de usar un bot ayudante tras un fallo al descargar (0–600). El chunk se pide a otro bot con copia o, si no hay, el fichero se reenvía a otro bot (como mucho un reenvío de este tipo por fichero cada `BOT_HELPER_SCALE_INTERVAL_SECONDS`); el Userbot queda como último recurso y no se le asignan chunks mientras está en `FLOOD_WAIT` si algún bot puede servirlos. No se aplica a un `-503: Timeout` de Telegram, que depende de la parte del fichero y no del bot: esa parte se reintenta tras 1, 2, 4 y 8 s sin pausar a nadie. Un `FLOOD_WAIT` de un bot lo pausa solo lo que dura la espera. |
 | `BOT_HELPER_IDLE_TIMEOUT_MINUTES` | `15` | Minutos sin solicitudes de chunks antes de eliminar las copias de los chats privados con ayudantes (1–1440). |
 | `TELEGRAM_CHAT_ID` | *(Requerido)* | ID del supergrupo / foro de Telegram (ej: `-1001234567890`). |
 | `EXCLUDE_TOPIC_IDS` | *Vacío* | IDs numéricos de temas a excluir separados por comas (ej: `1,2`). |
@@ -67,7 +70,8 @@ nano .env
 | `INCLUDE_EXTENSIONS` | `.mkv` | Extensiones permitidas separadas por comas (ej: `.mkv,.mp4`). |
 | `POLL_INTERVAL_MINUTES` | `30` | Minutos entre comprobaciones periódicas de nuevos archivos (1–1440). |
 | `CHUNK_SIZE_KB` | `1024` | Tamaño de bloque MTProto (1024 KB = 1 MB). Valores válidos: 4, 8, 16, 32, 64, 128, 256, 512 o 1024. |
-| `PREFETCH_CHUNKS` | `8` | Chunks contiguos a precargar en lecturas secuenciales (0–64). |
+| `PREFETCH_CHUNKS` | `16` | Máximo de chunks contiguos a precargar (0–64). Solo se precarga cuando un descriptor lleva al menos 2 chunks leídos seguidos, y la ventana crece con la racha hasta este valor: las lecturas aleatorias (como las de ffprobe al escanear) no precargan. |
+| `MAX_CONCURRENT_DOWNLOADS` | `8` | Máximo de descargas de chunks simultáneas de todo el proceso (1–64). La precarga deja libre la cuarta parte de los huecos (al menos uno) para las lecturas y reparte el resto entre los ficheros que precargan a la vez; con `1` no hay precarga. En los bots ayudantes, las lecturas pasan por delante de la precarga. Una lectura que lleva 10 s o más se registra en WARN (`Lectura atascada` mientras sigue en curso y `Lectura lenta` al terminar). Cada descarga de un chunk tiene un tiempo máximo de 30 s; si se agota, se reintenta con otro bot o con el Userbot. Cada 15 minutos con actividad se registra un `Resumen de descargas de Telegram`. |
 | `READ_FLOOD_WAIT_MAX_SECONDS` | `60` | Segundos que una lectura puede esperar si Telegram limita las descargas (`FLOOD_WAIT`). Si Telegram pide esperar más, la lectura falla con un error de E/S en lugar de dejar el montaje colgado. Con `0` falla en el acto (0–3600). La precarga nunca espera. |
 | `SYNC_FLOOD_WAIT_MAX_SECONDS` | `900` | Segundos que la sincronización puede esperar por `FLOOD_WAIT` en cada petición. Si se superan, la sincronización se interrumpe y el siguiente ciclo continúa donde se quedó (0–86400). |
 
@@ -366,7 +370,9 @@ Los títulos de los temas y los nombres de los ficheros se publican **saneados**
 
 ## Integración Continua y Publicación Automática (GitHub Actions)
 
-El workflow [`ci.yml`](.github/workflows/ci.yml) ejecuta en cada push y pull request la comprobación de módulos, el build, los tests y `govulncheck`. Si pasan, publica imágenes multi-arquitectura (`linux/amd64` y `linux/arm64`) en **Docker Hub** y **GitHub Container Registry (ghcr.io)** y envía una notificación a Telegram. Ninguna imagen se publica sin que la CI haya pasado.
+El workflow [`ci.yml`](.github/workflows/ci.yml) ejecuta en cada push y pull request la comprobación de módulos, el build, los tests, `govulncheck`, el análisis estático (`go vet`, `staticcheck`, `gosec`) y la búsqueda de secretos en el historial (`gitleaks`). Si pasan, publica imágenes multi-arquitectura (`linux/amd64` y `linux/arm64`) en **Docker Hub** y **GitHub Container Registry (ghcr.io)** y envía una notificación a Telegram. Ninguna imagen se publica sin que la CI haya pasado.
+
+Los controles de seguridad y cómo informar de una vulnerabilidad están en [`SECURITY.md`](SECURITY.md).
 
 ### Versiones e imágenes publicadas
 

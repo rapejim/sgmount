@@ -34,6 +34,16 @@ type Config struct {
 	StringSession        string
 	ChatID               int64
 	BotHelperIdleTimeout time.Duration
+	// BotHelperMinChunks son los chunks de un fichero que descarga el Userbot
+	// antes de reenviarlo a los bots ayudantes.
+	BotHelperMinChunks int
+	// BotHelperScaleInterval es la espera mínima, por fichero, entre añadir un
+	// bot ayudante y el siguiente.
+	BotHelperScaleInterval time.Duration
+	// BotHelperErrorPause es cuánto se deja de usar un bot ayudante tras un
+	// fallo al descargar. No se aplica a los errores temporales de Telegram
+	// con una parte ("-503: Timeout") ni a FLOOD_WAIT.
+	BotHelperErrorPause time.Duration
 
 	// Filtros y Exclusiones
 	ExcludeTopicIDs   map[int]bool
@@ -44,6 +54,9 @@ type Config struct {
 	PollInterval   time.Duration
 	ChunkSize      int // en bytes (normalmente 1024 * 1024 = 1MB)
 	PrefetchChunks int
+	// MaxDownloads es el máximo de descargas de chunks simultáneas de todo el
+	// proceso (SGM-016).
+	MaxDownloads int
 
 	// Topes de espera por FLOOD_WAIT (SGM-015). Ver LoadFromEnv.
 	ReadFloodWaitMax time.Duration
@@ -58,7 +71,7 @@ type Config struct {
 // con la ruta a un fichero que contiene el valor (Docker secrets, Unraid).
 const (
 	EnvStringSession = "TELEGRAM_STRING_SESSION"
-	EnvBotTokens     = "TELEGRAM_BOT_TOKENS"
+	EnvBotTokens     = "TELEGRAM_BOT_TOKENS" // #nosec G101 -- nombre de la variable, no un secreto
 	fileSuffix       = "_FILE"
 )
 
@@ -86,7 +99,8 @@ func LoadFromEnv() (*Config, error) {
 	// Un valor inválido o fuera de rango usa el valor por defecto y deja un
 	// aviso en el log, en lugar de sustituirse en silencio (SGM-013).
 	cfg.CacheSizeMB = cfg.intEnv("CACHE_SIZE_MB", 1024, 64, 65536)
-	cfg.PrefetchChunks = cfg.intEnv("PREFETCH_CHUNKS", 8, 0, 64)
+	cfg.PrefetchChunks = cfg.intEnv("PREFETCH_CHUNKS", 16, 0, 64)
+	cfg.MaxDownloads = cfg.intEnv("MAX_CONCURRENT_DOWNLOADS", 8, 1, 64)
 	cfg.DebugLogs = cfg.boolEnv("DEBUG_LOGS", false)
 	cfg.FileUID = cfg.uint32Env("PUID")
 	cfg.FileGID = cfg.uint32Env("PGID")
@@ -96,6 +110,9 @@ func LoadFromEnv() (*Config, error) {
 		cfg.ContentType = "shows"
 	}
 	cfg.BotHelperIdleTimeout = time.Duration(cfg.intEnv("BOT_HELPER_IDLE_TIMEOUT_MINUTES", 15, 1, 1440)) * time.Minute
+	cfg.BotHelperMinChunks = cfg.intEnv("BOT_HELPER_MIN_CHUNKS", 16, 0, 1024)
+	cfg.BotHelperScaleInterval = time.Duration(cfg.intEnv("BOT_HELPER_SCALE_INTERVAL_SECONDS", 15, 0, 600)) * time.Second
+	cfg.BotHelperErrorPause = time.Duration(cfg.intEnv("BOT_HELPER_ERROR_PAUSE_SECONDS", 15, 0, 600)) * time.Second
 	// Un tope de 0 es válido: la lectura falla en el acto ante cualquier FLOOD_WAIT.
 	cfg.ReadFloodWaitMax = time.Duration(cfg.intEnv("READ_FLOOD_WAIT_MAX_SECONDS", int(DefaultReadFloodWaitMax/time.Second), 0, 3600)) * time.Second
 	cfg.SyncFloodWaitMax = time.Duration(cfg.intEnv("SYNC_FLOOD_WAIT_MAX_SECONDS", int(DefaultSyncFloodWaitMax/time.Second), 0, 86400)) * time.Second
@@ -284,7 +301,7 @@ func loadSecret(name string) (value, warning string, err error) {
 		}
 		return envValue, warning, nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 G703 -- ruta del secreto elegida por el administrador (*_FILE)
 	if err != nil {
 		// El error de os incluye la ruta, nunca el contenido.
 		if errors.Is(err, fs.ErrPermission) {

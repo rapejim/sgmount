@@ -43,30 +43,34 @@ func logTelegramRequest[T any](method string, attributes []any, request func() (
 
 // Client envuelve el cliente MTProto de gotd para operaciones con temas, mensajes y streaming.
 type Client struct {
-	cfg              *config.Config
-	client           *telegram.Client
-	rawAPI           *tg.Client
-	downloader       *downloader.Downloader
-	peer             tg.InputPeerClass
-	channel          *tg.InputChannel
-	oldestMu         sync.Mutex
-	oldestDate       int
-	oldestDateReady  bool
-	helperBots       []*Client
-	botHelpers       bool
-	helperWaiters    map[string]chan helperIncoming
-	helperMu         sync.Mutex
-	helperFiles      map[int64]*helperFileState
-	helperCleanupWG  sync.WaitGroup
-	helperIndex      atomic.Uint64
-	helperSession    []byte
-	helperPeer       tg.InputPeerClass
-	helperHandshake  chan *tg.Message
-	isHelper         bool
-	chunkSemaphore   chan struct{}
-	botUsername      string
-	helperCancel     context.CancelFunc
-	onHelperIncoming func(helperIncoming)
+	cfg             *config.Config
+	client          *telegram.Client
+	rawAPI          *tg.Client
+	downloader      *downloader.Downloader
+	peer            tg.InputPeerClass
+	channel         *tg.InputChannel
+	oldestMu        sync.Mutex
+	oldestDate      int
+	oldestDateReady bool
+	helperBots      []*Client
+	botHelpers      bool
+	helperWaiters   map[string]chan helperIncoming
+	helperMu        sync.Mutex
+	helperFiles     map[int64]*helperFileState
+	helperCleanupWG sync.WaitGroup
+	helperForwardWG sync.WaitGroup // reenvíos a ayudantes en segundo plano
+	helperRotation  int            // turno para repartir reenvíos (helperMu)
+	// helperPausedUntil (en un bot ayudante) es hasta cuándo no se le asignan
+	// descargas tras un fallo, en UnixNano.
+	helperPausedUntil atomic.Int64
+	helperSession     []byte
+	helperPeer        tg.InputPeerClass
+	helperHandshake   chan *tg.Message
+	isHelper          bool
+	chunkSlot         helperSlot // un getFile a la vez por bot, lecturas primero
+	botUsername       string
+	helperCancel      context.CancelFunc
+	onHelperIncoming  func(helperIncoming)
 	// selfID es el ID de usuario del Userbot. En un bot ayudante es el único
 	// remitente cuyos mensajes se aceptan (SGM-020).
 	selfID       int64
@@ -993,7 +997,7 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 				return c.fetchChunkWithHelper(ctx, file, partIndex, chunkSize)
 			}
 			c.noteUserRead(file)
-			return c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
+			return c.fetchChunkWithUserRetry(ctx, file, partIndex, chunkSize)
 		})
 	}
 }
@@ -1048,15 +1052,18 @@ func (c *Client) leadChunkFlight(key chunkRequestKey, flight *chunkFlight, fetch
 	return data, err
 }
 
-// HelperParallelism lets FUSE pipeline chunks only when multiple helpers are ready.
+// HelperParallelism es cuántos chunks de file puede precargar FUSE en paralelo:
+// uno por bot ayudante con copia de ese fichero (ver fetchChunkWithHelper), o 1.
 // Antes de que el cliente esté listo (o si la sesión terminó) devuelve 1 sin
 // leer botHelpers ni helperBots.
-func (c *Client) HelperParallelism() int {
-	if !c.ready.isReady() {
+func (c *Client) HelperParallelism(file *model.FileItem) int {
+	if !c.ready.isReady() || !c.botHelpers || file == nil {
 		return 1
 	}
-	if !c.botHelpers {
-		return 1
+	c.helperMu.Lock()
+	defer c.helperMu.Unlock()
+	if state := c.helperFiles[file.ID]; state != nil && len(state.locations) > 1 {
+		return len(state.locations)
 	}
-	return len(c.helperBots)
+	return 1
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 	"github.com/rapejim/sgmount/internal/floodwait"
 	"github.com/rapejim/sgmount/internal/model"
 )
@@ -38,13 +39,26 @@ type helperFileState struct {
 	messageID map[*Client]int
 	// attempted son los bots a los que se intentó enviar la copia, se conozca
 	// o no el ID resultante: la limpieza debe revisarlos todos.
-	attempted  map[*Client]struct{}
-	ready      chan struct{}
-	prepared   bool
-	prepareErr error
-	active     int
-	lastUsed   time.Time
-	timer      *time.Timer
+	attempted map[*Client]struct{}
+	// chunks son los chunks pedidos desde que se creó el estado (se retira
+	// tras BOT_HELPER_IDLE_TIMEOUT_MINUTES sin uso).
+	chunks int
+	// busy son las descargas en curso de cada bot para este fichero.
+	busy map[*Client]int
+	// tried son los bots a los que ya se reenvió (o se intentó reenviar) el
+	// fichero; forwarding indica que hay un reenvío en curso (uno a la vez) y
+	// forwardingTo, a qué bot.
+	tried        map[*Client]struct{}
+	forwarding   bool
+	forwardingTo *Client
+	// lastCopyAt es cuándo recibió su copia el último bot añadido.
+	lastCopyAt time.Time
+	// lastUrgentAt es cuándo se lanzó el último reenvío urgente tras un fallo:
+	// como mucho uno cada BOT_HELPER_SCALE_INTERVAL_SECONDS.
+	lastUrgentAt time.Time
+	active       int
+	lastUsed     time.Time
+	timer        *time.Timer
 }
 
 type helperLocation struct {
@@ -83,7 +97,6 @@ func (c *Client) startHelpers(ctx context.Context) {
 	results := make(chan helperResult, len(c.cfg.BotTokens))
 	for _, token := range c.cfg.BotTokens {
 		bot := c.newHelperClient(token)
-		bot.chunkSemaphore = make(chan struct{}, 1)
 		bot.selfID = c.selfID
 		botCtx, cancel := context.WithCancel(ctx)
 		bot.helperCancel = cancel
@@ -203,8 +216,7 @@ func fromUser(message *tg.Message, userID int64) bool {
 
 func helperMessages(updates tg.UpdatesClass) []*tg.Message {
 	var result []*tg.Message
-	var add func(tg.UpdateClass)
-	add = func(update tg.UpdateClass) {
+	add := func(update tg.UpdateClass) {
 		if value, ok := update.(*tg.UpdateNewMessage); ok {
 			if message, ok := value.Message.(*tg.Message); ok {
 				result = append(result, message)
@@ -241,7 +253,7 @@ func (c *Client) checkHelperDM(ctx context.Context, bot *Client) error {
 		}
 	}
 	if botPeer == nil {
-		return fmt.Errorf("Telegram no devolvió el peer de @%s", bot.botUsername)
+		return fmt.Errorf("la respuesta de Telegram no incluye el peer de @%s", bot.botUsername)
 	}
 	bot.helperPeer = botPeer
 	botUserID, _ := helperPeerUserID(botPeer)
@@ -324,49 +336,7 @@ func (c *Client) archiveHelperPeer(ctx context.Context, peer tg.InputPeerClass) 
 		_, err := c.rawAPI.FoldersEditPeerFolders(ctx, []tg.InputFolderPeer{{Peer: peer, FolderID: 1}})
 		return err
 	}
-	return errors.New("Telegram no devolvió el diálogo privado del bot")
-}
-
-func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem, partIndex, chunkSize int) ([]byte, error) {
-	state, err := c.prepareHelperCopies(ctx, file)
-	if err != nil || state == nil || len(state.locations) == 0 {
-		return c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
-	}
-	c.helperMu.Lock()
-	state.active++
-	state.lastUsed = time.Now()
-	c.armHelperCleanup(file.ID, state)
-	c.helperMu.Unlock()
-	defer func() {
-		c.helperMu.Lock()
-		state.active--
-		state.lastUsed = time.Now()
-		c.armHelperCleanup(file.ID, state)
-		c.helperMu.Unlock()
-	}()
-	bots := make([]*Client, 0, len(state.locations))
-	for bot := range state.locations {
-		bots = append(bots, bot)
-	}
-	start := int(c.helperIndex.Add(1)-1) % len(bots)
-	var last error
-	for i := 0; i < len(bots); i++ {
-		bot := bots[(start+i)%len(bots)]
-		loc := state.locations[bot]
-		data, fetchErr := bot.fetchChunkAt(ctx, file, partIndex, chunkSize, loc)
-		if fetchErr == nil {
-			return data, nil
-		}
-		last = fetchErr
-		slog.Warn("Falló un bot al descargar un chunk; se probará otro", "bot", bot.botUsername, "file", file.FileName, "part", partIndex, "err", fetchErr)
-	}
-	if data, userErr := c.fetchChunkWithUser(ctx, file, partIndex, chunkSize); userErr == nil {
-		return data, nil
-	} else if last != nil {
-		return nil, fmt.Errorf("descarga con bots (%v) y Userbot (%w)", last, userErr)
-	} else {
-		return nil, userErr
-	}
+	return errors.New("la respuesta de Telegram no incluye el diálogo privado del bot")
 }
 
 func (c *Client) fetchChunkWithUser(ctx context.Context, file *model.FileItem, partIndex, chunkSize int) ([]byte, error) {
@@ -427,12 +397,11 @@ func (c *Client) readFloodDeadline(ctx context.Context) time.Time {
 
 func (c *Client) fetchChunkAt(ctx context.Context, file *model.FileItem, partIndex, chunkSize int, loc *helperLocation) ([]byte, error) {
 	if c.isHelper {
-		select {
-		case c.chunkSemaphore <- struct{}{}:
-			defer func() { <-c.chunkSemaphore }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		// Las lecturas pasan por delante de la precarga (que no admite esperas).
+		if err := c.chunkSlot.acquire(ctx, floodwait.WaitAllowed(ctx)); err != nil {
+			return nil, err
 		}
+		defer c.chunkSlot.release()
 	}
 	offset := int64(partIndex) * int64(chunkSize)
 	req := &tg.UploadGetFileRequest{Location: &tg.InputDocumentFileLocation{ID: loc.id, AccessHash: loc.accessHash, FileReference: loc.fileReference}, Offset: offset, Limit: chunkSize}
@@ -451,7 +420,7 @@ func (c *Client) fetchChunkAt(ctx context.Context, file *model.FileItem, partInd
 			}
 			return nil, err
 		}
-		res, err := logTelegramRequest("upload.getFile", []any{"file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "attempt", attempt}, func() (tg.UploadFileClass, error) { return c.rawAPI.UploadGetFile(ctx, req) })
+		res, err := c.getFileWithTimeout(ctx, file, partIndex, attempt, req)
 		if err != nil {
 			if wait, ok := FloodWaitDuration(err); ok {
 				c.floodGate.Note(wait)
@@ -482,148 +451,475 @@ func (c *Client) fetchChunkAt(ctx context.Context, file *model.FileItem, partInd
 	}
 }
 
-// errHelperPrepareCancelled marca una preparación de copias abandonada porque
-// se canceló la lectura que la inició. No se guarda en caché: quien estuviera
-// esperando esa preparación la reintenta con su propio contexto.
-var errHelperPrepareCancelled = errors.New("preparación de copias para ayudantes cancelada")
+// chunkRequestTimeout acota cada upload.getFile. Sin tope, una petición que se
+// queda sin respuesta (p. ej. en la conexión de un bot) bloquea para siempre
+// el turno de ese bot y la lectura que la espera, sin dejar rastro en los
+// logs. Cabe dos veces en READ_FLOOD_WAIT_MAX_SECONDS (60 s por defecto), así
+// que una lectura aún puede reintentar el chunk con otro bot o el Userbot.
+// chunkRequestSlow es a partir de cuándo se avisa de que sigue sin respuesta.
+var (
+	chunkRequestTimeout = 30 * time.Second
+	chunkRequestSlow    = 10 * time.Second
+)
 
-func (c *Client) prepareHelperCopies(ctx context.Context, file *model.FileItem) (*helperFileState, error) {
+// errChunkTimeout indica que upload.getFile no respondió en chunkRequestTimeout.
+var errChunkTimeout = errors.New("upload.getFile sin respuesta en el tiempo máximo")
+
+// getFileWithTimeout lanza upload.getFile con un tiempo máximo
+// (chunkRequestTimeout) y avisa en WARN si tarda más de chunkRequestSlow. Si
+// se agota el tiempo sin que se haya cancelado ctx, devuelve errChunkTimeout.
+func (c *Client) getFileWithTimeout(ctx context.Context, file *model.FileItem, partIndex, attempt int, req *tg.UploadGetFileRequest) (tg.UploadFileClass, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, chunkRequestTimeout)
+	defer cancel()
+	started := time.Now()
+	slow := time.AfterFunc(chunkRequestSlow, func() {
+		slog.Warn("Telegram tarda en responder a la descarga de un chunk", "file", file.FileName, "part", partIndex, "quien", c.downloaderName(), "esperando", time.Since(started).Round(time.Second))
+	})
+	defer slow.Stop()
+	res, err := logTelegramRequest("upload.getFile", []any{"file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "attempt", attempt}, func() (tg.UploadFileClass, error) { return c.rawAPI.UploadGetFile(reqCtx, req) })
+	if err != nil && ctx.Err() == nil && errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+		slog.Warn("Telegram no respondió a la descarga de un chunk; se cancela y se reintenta", "file", file.FileName, "part", partIndex, "quien", c.downloaderName(), "tiempo_maximo", chunkRequestTimeout)
+		return nil, fmt.Errorf("%w (%s): %v", errChunkTimeout, chunkRequestTimeout, err)
+	}
+	return res, err
+}
+
+// downloaderName es el nombre de esta cuenta para los logs.
+func (c *Client) downloaderName() string {
+	if c.isHelper {
+		return c.botUsername
+	}
+	return "el Userbot"
+}
+
+// fetchChunkWithHelper descarga un chunk repartiendo la carga entre el Userbot
+// y los bots ayudantes, reenviando el fichero a los bots solo cuando hace falta:
+//
+//  1. Mientras el fichero lleva BOT_HELPER_MIN_CHUNKS chunks o menos en el
+//     periodo de inactividad, lo descarga el Userbot. Así las lecturas cortas
+//     (ffprobe al analizar la biblioteca) no reenvían nada.
+//  2. Al superarlo, se reenvía a un bot y, mientras llega la copia, el chunk
+//     lo descarga el Userbot para no hacer esperar a la lectura.
+//  3. Se añade otro bot solo si llega una petición, todos los bots con copia
+//     están ocupados descargando ese fichero y han pasado
+//     BOT_HELPER_SCALE_INTERVAL_SECONDS desde que llegó la última copia.
+//
+// Los fallos se tratan según su causa:
+//
+//   - Un error temporal de Telegram con esa parte del fichero (p. ej. "-503:
+//     Timeout") no es culpa del bot: se reintenta con una espera creciente,
+//     sin pausar el bot ni reenviar el fichero (ver retryTransientChunk).
+//   - Un FLOOD_WAIT del bot lo pausa solo lo que dure la espera, y el chunk lo
+//     descarga otro bot con copia o el Userbot, sin reenvíos urgentes.
+//   - Cualquier otro fallo pausa el bot BOT_HELPER_ERROR_PAUSE_SECONDS y el
+//     chunk se pide a otro bot con copia; si no hay, se reenvía a otro bot
+//     (como mucho un reenvío urgente por fichero cada
+//     BOT_HELPER_SCALE_INTERVAL_SECONDS). El Userbot es el último recurso, y
+//     si está en FLOOD_WAIT no se le asigna un chunk que pueda descargar un bot.
+//
+// Los reenvíos corren en segundo plano, de uno en uno por fichero.
+func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem, partIndex, chunkSize int) ([]byte, error) {
 	tag, err := c.helperTag(file)
+	if err != nil {
+		c.noteUserRead(file)
+		return c.fetchChunkWithUserRetry(ctx, file, partIndex, chunkSize)
+	}
+	state, bot, loc := c.pickHelper(file, tag)
+	defer func() { c.releaseHelper(file.ID, state, bot) }()
+	deadline := c.readFloodDeadline(ctx)
+	var botErr error
+	retries := 0
+	for {
+		var data []byte
+		var fetchErr error
+		if bot != nil {
+			data, fetchErr = bot.fetchChunkAt(ctx, file, partIndex, chunkSize, loc)
+		} else {
+			c.noteUserRead(file)
+			data, fetchErr = c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
+		}
+		if fetchErr == nil {
+			return data, nil
+		}
+		if ctx.Err() != nil {
+			return nil, fetchErr
+		}
+		failed := bot
+		switch {
+		case failed != nil && errors.Is(fetchErr, errChunkTimeout):
+			// La conexión de ese bot puede estar atascada: se pausa, pero sin
+			// reenvío urgente (lo descarga otro bot con copia o el Userbot).
+			botErr = fetchErr
+			failed.pauseHelper(c.cfg.BotHelperErrorPause)
+			bot, loc = c.retryHelper(file, state, failed, false)
+			slog.Warn("Un bot no respondió a tiempo; se pausa y lo descarga otro", "bot", failed.botUsername, "pausa", c.cfg.BotHelperErrorPause, "siguiente", helperName(bot), "file", file.FileName, "part", partIndex)
+		case isTransientChunkError(fetchErr):
+			retries++
+			if retryErr := c.waitTransientRetry(ctx, deadline, file, partIndex, failed, retries, fetchErr); retryErr != nil {
+				return nil, retryErr
+			}
+			// El bot no tiene la culpa: se vuelve a elegir sin pausarlo ni
+			// reenviar con urgencia (puede tocar el mismo bot u otro libre).
+			bot, loc = c.retryHelper(file, state, failed, false)
+		case failed != nil && errors.Is(fetchErr, floodwait.ErrExceeded):
+			botErr = fetchErr
+			pause := failed.floodGate.Remaining()
+			if pause < time.Second {
+				pause = time.Second
+			}
+			failed.pauseHelper(pause)
+			bot, loc = c.retryHelper(file, state, failed, false)
+			slog.Info("Bot ayudante en FLOOD_WAIT; se pausa solo lo que dura la espera", "bot", failed.botUsername, "pausa", pause.Round(time.Millisecond), "siguiente", helperName(bot), "file", file.FileName, "part", partIndex)
+		case failed != nil:
+			botErr = fetchErr
+			failed.pauseHelper(c.cfg.BotHelperErrorPause)
+			// Se cambia la reserva al siguiente bot bajo el mismo lock: el defer
+			// libera siempre el último bot reservado.
+			bot, loc = c.retryHelper(file, state, failed, true)
+			slog.Warn("Falló un bot al descargar un chunk; se pausa y lo descarga otro", "bot", failed.botUsername, "pausa", c.cfg.BotHelperErrorPause, "siguiente", helperName(bot), "file", file.FileName, "part", partIndex, "err", fetchErr)
+		default:
+			// Falló el Userbot con un error que no es temporal.
+			if botErr != nil {
+				return nil, fmt.Errorf("descarga con bots (%v) y con el Userbot (%w)", botErr, fetchErr)
+			}
+			return nil, fetchErr
+		}
+	}
+}
+
+// helperName es el nombre de quien descarga, para los logs.
+func helperName(bot *Client) string {
+	if bot == nil {
+		return "el Userbot"
+	}
+	return bot.botUsername
+}
+
+// isTransientChunkError indica si err es un error temporal del servidor de
+// Telegram al servir una parte concreta del fichero ("-503: Timeout", 500).
+// En las pruebas de estrés fallaba la misma parte en todos los bots durante
+// uno o dos minutos y después se descargaba con normalidad: no depende de
+// quién la pida.
+//
+// Un tiempo máximo agotado del Userbot (errChunkTimeout) también se trata así.
+func isTransientChunkError(err error) bool {
+	return tgerr.IsCode(err, -503, 500, -500) || errors.Is(err, errChunkTimeout)
+}
+
+// transientRetryBackoff es la espera antes del reintento n (desde 1) de un
+// chunk que falló por un error temporal: 1, 2, 4 y después 8 s.
+func transientRetryBackoff(n int) time.Duration {
+	if n < 1 {
+		n = 1
+	}
+	if n > 4 {
+		n = 4
+	}
+	return time.Second << (n - 1)
+}
+
+// waitTransientRetry decide si se reintenta un chunk que falló con un error
+// temporal (isTransientChunkError) y, si es así, espera antes. Devuelve el
+// error con el que abandonar o nil si hay que reintentar:
+//
+//   - una precarga (sin esperas) no reintenta: devuelve el error marcado con
+//     floodwait.Defer para que una lectura que comparta la descarga lo
+//     reintente por su cuenta;
+//   - una lectura reintenta mientras quepa la espera en su tope
+//     (READ_FLOOD_WAIT_MAX_SECONDS desde que empezó).
+func (c *Client) waitTransientRetry(ctx context.Context, deadline time.Time, file *model.FileItem, partIndex int, who *Client, retries int, err error) error {
+	if !floodwait.WaitAllowed(ctx) {
+		return floodwait.Defer(err)
+	}
+	wait := transientRetryBackoff(retries)
+	if time.Now().Add(wait).After(deadline) {
+		return fmt.Errorf("error temporal de Telegram tras %d intentos: %w", retries, err)
+	}
+	slog.Warn("Telegram no pudo servir el chunk (error temporal); se reintenta", "file", file.FileName, "part", partIndex, "quien", helperName(who), "intento", retries, "espera", wait, "err", err)
+	if sleepErr := floodwait.Sleep(ctx, wait); sleepErr != nil {
+		return sleepErr
+	}
+	return nil
+}
+
+// fetchChunkWithUserRetry descarga con el Userbot reintentando los errores
+// temporales de Telegram (isTransientChunkError) igual que con los bots.
+func (c *Client) fetchChunkWithUserRetry(ctx context.Context, file *model.FileItem, partIndex, chunkSize int) ([]byte, error) {
+	deadline := c.readFloodDeadline(ctx)
+	for retries := 1; ; retries++ {
+		data, err := c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
+		if err == nil || ctx.Err() != nil || !isTransientChunkError(err) {
+			return data, err
+		}
+		if retryErr := c.waitTransientRetry(ctx, deadline, file, partIndex, nil, retries, err); retryErr != nil {
+			return nil, retryErr
+		}
+	}
+}
+
+// pauseHelper deja de asignar chunks y ficheros al bot durante d
+// (BOT_HELPER_ERROR_PAUSE_SECONDS del Userbot).
+func (c *Client) pauseHelper(d time.Duration) {
+	c.helperPausedUntil.Store(time.Now().Add(d).UnixNano())
+}
+
+// helperAvailable indica si el bot no está en pausa por un fallo reciente.
+func (c *Client) helperAvailable(now time.Time) bool {
+	return now.UnixNano() >= c.helperPausedUntil.Load()
+}
+
+// pickHelper registra la petición de un chunk de file y decide quién lo
+// descarga: devuelve el bot y su copia, o nil si lo descarga el Userbot. Si
+// hace falta otro bot, lanza su reenvío en segundo plano.
+func (c *Client) pickHelper(file *model.FileItem, tag string) (*helperFileState, *Client, *helperLocation) {
+	c.helperMu.Lock()
+	defer c.helperMu.Unlock()
+	state := c.helperFiles[file.ID]
+	if state == nil {
+		state = &helperFileState{
+			tag: tag, fileName: file.FileName,
+			locations: make(map[*Client]*helperLocation), messageID: make(map[*Client]int),
+			attempted: make(map[*Client]struct{}), busy: make(map[*Client]int),
+			tried: make(map[*Client]struct{}),
+		}
+		c.helperFiles[file.ID] = state
+	}
+	state.chunks++
+	state.active++
+	state.lastUsed = time.Now()
+	c.armHelperCleanup(file.ID, state)
+
+	if state.chunks <= c.cfg.BotHelperMinChunks {
+		return state, nil, nil
+	}
+	bot, loc := c.chooseHelper(file, state, false)
+	return state, bot, loc
+}
+
+// retryHelper libera la reserva de failed (nil si descargaba el Userbot) y
+// elige quién reintenta el mismo chunk. urgent permite reenviar a otro bot sin
+// esperar BOT_HELPER_SCALE_INTERVAL_SECONDS (ver chooseHelper).
+func (c *Client) retryHelper(file *model.FileItem, state *helperFileState, failed *Client, urgent bool) (*Client, *helperLocation) {
+	c.helperMu.Lock()
+	defer c.helperMu.Unlock()
+	if failed != nil {
+		state.busy[failed]--
+	} else if state.chunks <= c.cfg.BotHelperMinChunks {
+		return nil, nil // aún le toca al Userbot: no se reenvía antes de tiempo
+	}
+	return c.chooseHelper(file, state, urgent)
+}
+
+// chooseHelper elige, con helperMu tomado, quién descarga el siguiente chunk de
+// state y reserva el bot elegido (busy). Ignora los bots en pausa. urgent
+// permite reenviar a otro bot sin esperar BOT_HELPER_SCALE_INTERVAL_SECONDS.
+func (c *Client) chooseHelper(file *model.FileItem, state *helperFileState, urgent bool) (*Client, *helperLocation) {
+	now := time.Now()
+	// El bot con copia, disponible, menos ocupado con este fichero.
+	var best *Client
+	for _, bot := range c.helperBots {
+		if _, ok := state.locations[bot]; ok && bot.helperAvailable(now) && (best == nil || state.busy[bot] < state.busy[best]) {
+			best = bot
+		}
+	}
+	if best != nil && state.busy[best] == 0 {
+		state.busy[best]++
+		return best, state.locations[best]
+	}
+	// Ningún bot con copia está libre: se añade otro, si queda alguno. Salvo
+	// para el primero, se espera BOT_HELPER_SCALE_INTERVAL_SECONDS desde que
+	// llegó la última copia, para que una ráfaga corta (precarga, saltos) no
+	// reparta el fichero entre todos. Tras un fallo (urgent) no se espera,
+	// pero solo se permite un reenvío urgente por fichero en ese intervalo:
+	// así un fallo repetido no reparte el fichero entre todos los bots.
+	// Si todos los bots con copia están en pausa (p. ej. por un FLOOD_WAIT
+	// corto), sin fallo de por medio tampoco se reenvía: descarga el Userbot.
+	interval := c.cfg.BotHelperScaleInterval
+	canScale := len(state.locations) == 0 || (best != nil && now.Sub(state.lastCopyAt) >= interval)
+	urgentScale := !canScale && urgent && (state.lastUrgentAt.IsZero() || now.Sub(state.lastUrgentAt) >= interval)
+	if (canScale || urgentScale) && !state.forwarding {
+		if bot := c.nextHelperFor(state, now); bot != nil {
+			if urgentScale {
+				state.lastUrgentAt = now
+			}
+			state.tried[bot] = struct{}{}
+			state.forwarding = true
+			state.forwardingTo = bot
+			c.helperForwardWG.Add(1)
+			go c.forwardToHelper(file, state, bot)
+		}
+	}
+	if best == nil {
+		return nil, nil // nadie con copia disponible: descarga el Userbot
+	}
+	// Mientras llega una copia nueva descarga el Userbot, salvo que esté en
+	// FLOOD_WAIT: entonces mejor un bot ocupado que una espera segura.
+	if state.forwarding && c.floodGate.Remaining() == 0 {
+		return nil, nil
+	}
+	state.busy[best]++
+	return best, state.locations[best]
+}
+
+// nextHelperFor elige, con helperMu tomado, el bot al que reenviar state: de
+// los que aún no lo han recibido y no están en pausa, el que tiene copia de menos ficheros en este
+// momento; con empate, por turnos. Así los reenvíos y las descargas se
+// reparten entre todos los bots en lugar de cargar siempre el primero.
+// Devuelve nil si no quedan bots.
+func (c *Client) nextHelperFor(state *helperFileState, now time.Time) *Client {
+	n := len(c.helperBots)
+	if n == 0 {
+		return nil
+	}
+	load := make(map[*Client]int, n)
+	for _, other := range c.helperFiles {
+		for bot := range other.locations {
+			load[bot]++
+		}
+		if other.forwarding && other.forwardingTo != nil {
+			load[other.forwardingTo]++
+		}
+	}
+	var best *Client
+	start := c.helperRotation % n
+	for i := 0; i < n; i++ {
+		bot := c.helperBots[(start+i)%n]
+		if _, done := state.tried[bot]; done || !bot.helperAvailable(now) {
+			continue
+		}
+		if best == nil || load[bot] < load[best] {
+			best = bot
+		}
+	}
+	if best != nil {
+		c.helperRotation++
+	}
+	return best
+}
+
+// releaseHelper deshace la reserva de pickHelper al terminar la descarga.
+func (c *Client) releaseHelper(fileID int64, state *helperFileState, bot *Client) {
+	c.helperMu.Lock()
+	defer c.helperMu.Unlock()
+	state.active--
+	if bot != nil {
+		state.busy[bot]--
+	}
+	state.lastUsed = time.Now()
+	if c.helperFiles[fileID] == state {
+		c.armHelperCleanup(fileID, state)
+	}
+}
+
+// helperForwardTimeout acota cada reenvío a un bot, incluida la espera de la
+// copia en su chat privado.
+const (
+	helperForwardTimeout = time.Minute
+	helperCopyWait       = 20 * time.Second
+)
+
+// forwardToHelper reenvía file al chat privado de bot y espera a que el bot
+// reciba la copia. Corre en segundo plano con su propio contexto: no depende
+// de la lectura que lo provocó. Si falla, ese bot no se usa para este fichero
+// y su copia, si llegó a existir, se borra en el acto.
+func (c *Client) forwardToHelper(file *model.FileItem, state *helperFileState, bot *Client) {
+	defer c.helperForwardWG.Done()
+	ctx, cancel := context.WithTimeout(context.Background(), helperForwardTimeout)
+	defer cancel()
+
+	c.helperMu.Lock()
+	waiter := make(chan helperIncoming, 4)
+	c.helperWaiters[state.tag] = waiter
+	withCopy := len(state.locations)
+	c.helperMu.Unlock()
+	slog.Info("Fichero solicitado: se reenvía a un bot ayudante para descargarlo", "file", file.FileName, "bot", bot.botUsername, "bots_con_copia", withCopy)
+
+	loc, err := c.sendHelperCopy(ctx, file, state, bot, waiter)
+
+	c.helperMu.Lock()
+	defer c.helperMu.Unlock()
+	if c.helperWaiters[state.tag] == waiter {
+		delete(c.helperWaiters, state.tag)
+	}
+	state.forwarding = false
+	state.forwardingTo = nil
+	if err != nil {
+		slog.Warn("No se pudo reenviar el fichero a un ayudante; no se usará para este fichero", "file", file.FileName, "bot", bot.botUsername, "err", err)
+		if _, tried := state.attempted[bot]; tried {
+			known := map[*Client]int{}
+			if id := state.messageID[bot]; id > 0 {
+				known[bot] = id
+			}
+			delete(state.attempted, bot)
+			delete(state.messageID, bot)
+			c.startHelperPurge(file.FileName, state.tag, known, []*Client{bot}, "reenvío fallido")
+		}
+		return
+	}
+	state.locations[bot] = loc
+	state.lastCopyAt = time.Now()
+	if c.helperFiles[file.ID] != state {
+		// El estado ya se retiró por inactividad (no debería ocurrir mientras
+		// hay un reenvío en curso): se borra la copia recién creada.
+		known, attempted := snapshotHelperCopies(state)
+		c.startHelperPurge(file.FileName, state.tag, known, attempted, "inactividad")
+	}
+}
+
+// sendHelperCopy envía la copia a bot y espera a que su cliente la reciba.
+func (c *Client) sendHelperCopy(ctx context.Context, file *model.FileItem, state *helperFileState, bot *Client, waiter <-chan helperIncoming) (*helperLocation, error) {
+	botUserID, _ := helperPeerUserID(bot.helperPeer)
+	var randomID int64
+	send := func() (tg.UpdatesClass, error) {
+		var err error
+		if randomID, err = newRandomID(); err != nil {
+			return nil, err
+		}
+		// Desde aquí puede existir una copia en el chat del bot aunque el
+		// envío falle o se cancele: la limpieza debe revisarlo.
+		c.helperMu.Lock()
+		state.attempted[bot] = struct{}{}
+		c.helperMu.Unlock()
+		return c.rawAPI.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{Peer: bot.helperPeer, Media: &tg.InputMediaDocument{ID: &tg.InputDocument{ID: file.ID, AccessHash: file.AccessHash, FileReference: file.FileReference}}, Message: state.tag, RandomID: randomID})
+	}
+	sent, err := send()
+	if isFileReferenceExpired(err) {
+		if refreshErr := c.refreshFileReference(ctx, file); refreshErr != nil {
+			return nil, fmt.Errorf("referencia caducada; no se pudo renovar: %w", refreshErr)
+		}
+		sent, err = send()
+	}
 	if err != nil {
 		return nil, err
 	}
-	for {
+	if id := sentMessageID(sent, botUserID, state.tag, randomID); id > 0 {
 		c.helperMu.Lock()
-		state, ok := c.helperFiles[file.ID]
-		if !ok {
-			break // se sale con helperMu tomado
-		}
-		if state.prepared {
-			state.lastUsed = time.Now()
-			c.armHelperCleanup(file.ID, state)
-			c.helperMu.Unlock()
-			return state, state.prepareErr
-		}
-		ready := state.ready
+		state.messageID[bot] = id
 		c.helperMu.Unlock()
-		select {
-		case <-ready:
-			if errors.Is(state.prepareErr, errHelperPrepareCancelled) && ctx.Err() == nil {
-				continue // otra lectura canceló su preparación: reintentar
-			}
-			return state, state.prepareErr
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+	} else {
+		slog.Warn("No se pudo identificar la copia enviada al ayudante; se buscará por su etiqueta al limpiar", "bot", bot.botUsername, "file", file.FileName)
 	}
-	state := &helperFileState{tag: tag, fileName: file.FileName, locations: make(map[*Client]*helperLocation), messageID: make(map[*Client]int), attempted: make(map[*Client]struct{}), ready: make(chan struct{}), lastUsed: time.Now()}
-	c.helperFiles[file.ID] = state
-	waiter := make(chan helperIncoming, len(c.helperBots))
-	c.helperWaiters[tag] = waiter
-	c.helperMu.Unlock()
-	slog.Info("Fichero solicitado: se envía a los bots ayudantes para descargarlo", "file", file.FileName, "bots", len(c.helperBots))
-	var wg sync.WaitGroup
-	sendErrors := make(chan error, len(c.helperBots))
-	failedSends := 0
-	for _, bot := range c.helperBots {
-		wg.Add(1)
-		go func(bot *Client) {
-			defer wg.Done()
-			botUserID, _ := helperPeerUserID(bot.helperPeer)
-			var randomID int64
-			send := func() (tg.UpdatesClass, error) {
-				var err error
-				if randomID, err = newRandomID(); err != nil {
-					return nil, err
-				}
-				// Desde aquí puede existir una copia en el chat del bot aunque
-				// el envío falle o se cancele: la limpieza debe revisarlo.
-				c.helperMu.Lock()
-				state.attempted[bot] = struct{}{}
-				c.helperMu.Unlock()
-				return c.rawAPI.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{Peer: bot.helperPeer, Media: &tg.InputMediaDocument{ID: &tg.InputDocument{ID: file.ID, AccessHash: file.AccessHash, FileReference: file.FileReference}}, Message: tag, RandomID: randomID})
-			}
-			sent, err := send()
-			if isFileReferenceExpired(err) {
-				if refreshErr := c.refreshFileReference(ctx, file); refreshErr != nil {
-					sendErrors <- fmt.Errorf("@%s: referencia caducada; no se pudo renovar: %w", bot.botUsername, refreshErr)
-					return
-				}
-				sent, err = send()
-			}
-			if err != nil {
-				sendErrors <- fmt.Errorf("@%s: %w", bot.botUsername, err)
-				return
-			}
-			if id := sentMessageID(sent, botUserID, tag, randomID); id > 0 {
-				c.helperMu.Lock()
-				state.messageID[bot] = id
-				c.helperMu.Unlock()
-			} else {
-				slog.Warn("No se pudo identificar la copia enviada al ayudante; se buscará por su etiqueta al limpiar", "bot", bot.botUsername, "file", file.FileName)
-			}
-			if archiveErr := c.archiveHelperPeer(ctx, bot.helperPeer); archiveErr != nil {
-				slog.Warn("No se pudo mantener archivado el chat privado del ayudante", "bot", bot.botUsername, "err", archiveErr)
-			}
-		}(bot)
+	if archiveErr := c.archiveHelperPeer(ctx, bot.helperPeer); archiveErr != nil {
+		slog.Warn("No se pudo mantener archivado el chat privado del ayudante", "bot", bot.botUsername, "err", archiveErr)
 	}
-	wg.Wait()
-	close(sendErrors)
-	for sendErr := range sendErrors {
-		failedSends++
-		slog.Warn("No se pudo enviar el fichero a un ayudante", "file", file.FileName, "err", sendErr)
-	}
-	timer := time.NewTimer(20 * time.Second)
+	timer := time.NewTimer(helperCopyWait)
 	defer timer.Stop()
-	remaining := len(c.helperBots) - failedSends
-	if ctx.Err() != nil {
-		remaining = 0
-	}
-	for remaining > 0 {
+	for {
 		select {
 		case incoming := <-waiter:
-			loc, _, ok := locationFromHelperMessage(incoming.message)
-			if ok {
-				c.helperMu.Lock()
-				state.locations[incoming.bot] = loc
-				c.helperMu.Unlock()
+			if incoming.bot != bot {
+				continue // copia tardía de un reenvío anterior
 			}
-			remaining--
+			if loc, _, ok := locationFromHelperMessage(incoming.message); ok {
+				return loc, nil
+			}
+			return nil, errors.New("el bot recibió un mensaje sin el fichero")
 		case <-timer.C:
-			remaining = 0
+			return nil, errors.New("el bot no recibió la copia a tiempo")
 		case <-ctx.Done():
-			remaining = 0
-		}
-	}
-	c.helperMu.Lock()
-	delete(c.helperWaiters, tag)
-	state.prepared = true
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		// Lectura cancelada: no se deja el estado en caché (otras lecturas lo
-		// reintentarán) y se borran ya las copias enviadas.
-		state.prepareErr = fmt.Errorf("%w: %w", errHelperPrepareCancelled, ctxErr)
-	} else if len(state.locations) == 0 {
-		state.prepareErr = errors.New("ningún bot recibió la copia del fichero")
-	}
-	if state.prepareErr != nil {
-		if c.helperFiles[file.ID] == state {
-			delete(c.helperFiles, file.ID)
-		}
-		known, attempted := snapshotHelperCopies(state)
-		if len(attempted) > 0 {
-			c.startHelperPurge(file.FileName, tag, known, attempted, "preparación fallida o cancelada")
-		}
-		close(state.ready)
-		c.helperMu.Unlock()
-		if errors.Is(state.prepareErr, errHelperPrepareCancelled) {
 			return nil, ctx.Err()
 		}
-		return state, state.prepareErr
 	}
-	close(state.ready)
-	c.armHelperCleanup(file.ID, state)
-	c.helperMu.Unlock()
-	return state, nil
 }
 
 func locationFromHelperMessage(message *tg.Message) (*helperLocation, int, bool) {
@@ -667,14 +963,16 @@ func (c *Client) armHelperCleanup(fileID int64, state *helperFileState) {
 			c.helperMu.Unlock()
 			return
 		}
-		if state.active > 0 {
+		if state.active > 0 || state.forwarding {
 			c.armHelperCleanup(fileID, state)
 			c.helperMu.Unlock()
 			return
 		}
 		delete(c.helperFiles, fileID)
 		known, attempted := snapshotHelperCopies(state)
-		c.startHelperPurge(state.fileName, state.tag, known, attempted, "inactividad")
+		if len(attempted) > 0 {
+			c.startHelperPurge(state.fileName, state.tag, known, attempted, "inactividad")
+		}
 		c.helperMu.Unlock()
 	})
 }

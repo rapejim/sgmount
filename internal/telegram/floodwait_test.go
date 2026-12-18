@@ -146,7 +146,6 @@ func TestHelperBotNeverWaitsFloodWait(t *testing.T) {
 	invoker := &fakeUploadInvoker{respond: func(context.Context, int) ([]byte, error) { return nil, floodErr("5") }}
 	bot := newFloodTestClient(60*time.Second, invoker)
 	bot.isHelper = true
-	bot.chunkSemaphore = make(chan struct{}, 1)
 
 	started := time.Now()
 	_, err := bot.fetchChunkAt(context.Background(), testFile, 0, 1024, &helperLocation{id: testFile.ID})
