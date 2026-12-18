@@ -420,7 +420,7 @@ func (c *Client) fetchChunkAt(ctx context.Context, file *model.FileItem, partInd
 			}
 			return nil, err
 		}
-		res, err := logTelegramRequest("upload.getFile", []any{"file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "attempt", attempt}, func() (tg.UploadFileClass, error) { return c.rawAPI.UploadGetFile(ctx, req) })
+		res, err := c.getFileWithTimeout(ctx, file, partIndex, attempt, req)
 		if err != nil {
 			if wait, ok := FloodWaitDuration(err); ok {
 				c.floodGate.Note(wait)
@@ -449,6 +449,47 @@ func (c *Client) fetchChunkAt(ctx context.Context, file *model.FileItem, partInd
 			return nil, fmt.Errorf("tipo inesperado en upload.getFile: %T", res)
 		}
 	}
+}
+
+// chunkRequestTimeout acota cada upload.getFile. Sin tope, una petición que se
+// queda sin respuesta (p. ej. en la conexión de un bot) bloquea para siempre
+// el turno de ese bot y la lectura que la espera, sin dejar rastro en los
+// logs. Cabe dos veces en READ_FLOOD_WAIT_MAX_SECONDS (60 s por defecto), así
+// que una lectura aún puede reintentar el chunk con otro bot o el Userbot.
+// chunkRequestSlow es a partir de cuándo se avisa de que sigue sin respuesta.
+var (
+	chunkRequestTimeout = 30 * time.Second
+	chunkRequestSlow    = 10 * time.Second
+)
+
+// errChunkTimeout indica que upload.getFile no respondió en chunkRequestTimeout.
+var errChunkTimeout = errors.New("upload.getFile sin respuesta en el tiempo máximo")
+
+// getFileWithTimeout lanza upload.getFile con un tiempo máximo
+// (chunkRequestTimeout) y avisa en WARN si tarda más de chunkRequestSlow. Si
+// se agota el tiempo sin que se haya cancelado ctx, devuelve errChunkTimeout.
+func (c *Client) getFileWithTimeout(ctx context.Context, file *model.FileItem, partIndex, attempt int, req *tg.UploadGetFileRequest) (tg.UploadFileClass, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, chunkRequestTimeout)
+	defer cancel()
+	started := time.Now()
+	slow := time.AfterFunc(chunkRequestSlow, func() {
+		slog.Warn("Telegram tarda en responder a la descarga de un chunk", "file", file.FileName, "part", partIndex, "quien", c.downloaderName(), "esperando", time.Since(started).Round(time.Second))
+	})
+	defer slow.Stop()
+	res, err := logTelegramRequest("upload.getFile", []any{"file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "attempt", attempt}, func() (tg.UploadFileClass, error) { return c.rawAPI.UploadGetFile(reqCtx, req) })
+	if err != nil && ctx.Err() == nil && errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+		slog.Warn("Telegram no respondió a la descarga de un chunk; se cancela y se reintenta", "file", file.FileName, "part", partIndex, "quien", c.downloaderName(), "tiempo_maximo", chunkRequestTimeout)
+		return nil, fmt.Errorf("%w (%s): %v", errChunkTimeout, chunkRequestTimeout, err)
+	}
+	return res, err
+}
+
+// downloaderName es el nombre de esta cuenta para los logs.
+func (c *Client) downloaderName() string {
+	if c.isHelper {
+		return c.botUsername
+	}
+	return "el Userbot"
 }
 
 // fetchChunkWithHelper descarga un chunk repartiendo la carga entre el Userbot
@@ -505,6 +546,13 @@ func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem,
 		}
 		failed := bot
 		switch {
+		case failed != nil && errors.Is(fetchErr, errChunkTimeout):
+			// La conexión de ese bot puede estar atascada: se pausa, pero sin
+			// reenvío urgente (lo descarga otro bot con copia o el Userbot).
+			botErr = fetchErr
+			failed.pauseHelper(c.cfg.BotHelperErrorPause)
+			bot, loc = c.retryHelper(file, state, failed, false)
+			slog.Warn("Un bot no respondió a tiempo; se pausa y lo descarga otro", "bot", failed.botUsername, "pausa", c.cfg.BotHelperErrorPause, "siguiente", helperName(bot), "file", file.FileName, "part", partIndex)
 		case isTransientChunkError(fetchErr):
 			retries++
 			if retryErr := c.waitTransientRetry(ctx, deadline, file, partIndex, failed, retries, fetchErr); retryErr != nil {
@@ -552,8 +600,10 @@ func helperName(bot *Client) string {
 // En las pruebas de estrés fallaba la misma parte en todos los bots durante
 // uno o dos minutos y después se descargaba con normalidad: no depende de
 // quién la pida.
+//
+// Un tiempo máximo agotado del Userbot (errChunkTimeout) también se trata así.
 func isTransientChunkError(err error) bool {
-	return tgerr.IsCode(err, -503, 500, -500)
+	return tgerr.IsCode(err, -503, 500, -500) || errors.Is(err, errChunkTimeout)
 }
 
 // transientRetryBackoff es la espera antes del reintento n (desde 1) de un

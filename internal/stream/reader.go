@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rapejim/sgmount/internal/cache"
@@ -36,9 +37,9 @@ var errPrefetchSkipped = errors.New("precarga omitida por el límite de descarga
 const seqMinChunks = 2
 
 // slowReadThreshold es a partir de cuánto se registra en WARN una lectura que
-// terminó bien pero tardó (p. ej. un atasco tras un salto), para poder
-// diagnosticarlo sin activar DEBUG.
-const slowReadThreshold = 10 * time.Second
+// sigue en curso o que tardó (p. ej. un atasco tras un salto), termine bien,
+// con error o cancelada, para poder diagnosticarlo sin activar DEBUG.
+var slowReadThreshold = 10 * time.Second
 
 // Access guarda el patrón de acceso de un descriptor abierto para detectar
 // lectura secuencial. El valor cero es válido. Cada FileHandle de FUSE tiene el
@@ -178,11 +179,26 @@ func (r *FileReader) ReadAtAccess(ctx context.Context, p []byte, offset int64, a
 	started := time.Now()
 	ctx = floodwait.WithStart(ctx, started)
 	slog.Debug("Solicitud de lectura de archivo", "file_name", r.file.FileName, "file_id", r.file.ID, "offset", offset, "requested_bytes", len(p))
+	// currentChunk es el chunk que espera la lectura, para los avisos.
+	var currentChunk atomic.Int64
+	currentChunk.Store(-1)
+	// Si la lectura sigue en curso tras slowReadThreshold se avisa en el acto:
+	// una lectura atascada que Plex acaba cancelando no llegaría a terminar.
+	stuck := time.AfterFunc(slowReadThreshold, func() {
+		slog.Warn("Lectura atascada: sigue esperando datos de Telegram", "file", r.file.FileName, "offset", offset, "chunk", currentChunk.Load(), "esperando", time.Since(started).Round(time.Second))
+	})
 	defer func() {
+		stuck.Stop()
 		duration := time.Since(started)
 		slog.Debug("Lectura de archivo completada", "file_name", r.file.FileName, "file_id", r.file.ID, "offset", offset, "requested_bytes", len(p), "read_bytes", totalRead, "duration", duration, "err", readErr)
-		if readErr == nil && duration >= slowReadThreshold {
-			slog.Warn("Lectura lenta: Telegram tardó en servir los datos", "file", r.file.FileName, "offset", offset, "duration", duration.Round(time.Millisecond))
+		if duration >= slowReadThreshold {
+			if errors.Is(readErr, floodwait.ErrExceeded) {
+				// FUSE ya lo registra en WARN al responder EIO.
+			} else if readErr != nil {
+				slog.Warn("Lectura lenta terminada con error o cancelada", "file", r.file.FileName, "offset", offset, "chunk", currentChunk.Load(), "duration", duration.Round(time.Millisecond), "err", readErr)
+			} else {
+				slog.Warn("Lectura lenta: Telegram tardó en servir los datos", "file", r.file.FileName, "offset", offset, "duration", duration.Round(time.Millisecond))
+			}
 		}
 	}()
 
@@ -206,6 +222,7 @@ func (r *FileReader) ReadAtAccess(ctx context.Context, p []byte, offset int64, a
 	endChunk := int((offset + bytesToRead - 1) / int64(r.chunkSize))
 
 	for chunkIdx := startChunk; chunkIdx <= endChunk; chunkIdx++ {
+		currentChunk.Store(int64(chunkIdx))
 		chunkData, err := r.getOrFetchChunk(ctx, chunkIdx)
 		if err != nil {
 			return totalRead, fmt.Errorf("fallo descargando chunk %d: %w", chunkIdx, err)
