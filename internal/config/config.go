@@ -106,10 +106,13 @@ const (
 	DefaultSyncFloodWaitMax = 15 * time.Minute
 )
 
+// DefaultCacheDir es la carpeta de caché por defecto.
+const DefaultCacheDir = "/cache"
+
 // LoadFromEnv lee y valida las variables de entorno, asignando valores por defecto seguros.
 func LoadFromEnv() (*Config, error) {
 	cfg := &Config{
-		CacheDir:          getEnvOrDefault("CACHE_DIR", "/cache"),
+		CacheDir:          getEnvOrDefault("CACHE_DIR", DefaultCacheDir),
 		APIHash:           strings.TrimSpace(os.Getenv("TELEGRAM_API_HASH")),
 		ExcludeTopicIDs:   make(map[int]bool),
 		ExcludeTopicNames: make(map[string]bool),
@@ -118,6 +121,8 @@ func LoadFromEnv() (*Config, error) {
 	// Un valor inválido o fuera de rango usa el valor por defecto y deja un
 	// aviso en el log, en lugar de sustituirse en silencio.
 	cfg.MountPath = ResolveMountPath()
+	cfg.warnIfDefaultPath("MOUNT_PATH", DefaultMountPath)
+	cfg.warnIfDefaultPath("CACHE_DIR", DefaultCacheDir)
 	cfg.CacheSizeMB = cfg.intEnv("CACHE_SIZE_MB", 1024, 64, 65536)
 	cfg.PrefetchChunks = cfg.intEnv("PREFETCH_CHUNKS", 16, 0, 64)
 	cfg.MaxDownloads = cfg.intEnv("MAX_CONCURRENT_DOWNLOADS", 8, 1, 64)
@@ -128,6 +133,8 @@ func LoadFromEnv() (*Config, error) {
 	if cfg.ContentType != "shows" && cfg.ContentType != "movies" {
 		cfg.addWarning(fmt.Sprintf("CONTENT_TYPE=%q no es válido (shows o movies); se usa shows", os.Getenv("CONTENT_TYPE")))
 		cfg.ContentType = "shows"
+	} else if cfg.ContentType == "shows" {
+		cfg.warnIfSet("CONTENT_TYPE")
 	}
 	cfg.BotHelperIdleTimeout = BotHelperIdleTimeout
 	cfg.BotHelperMinChunks = BotHelperMinChunks
@@ -230,6 +237,9 @@ func LoadFromEnv() (*Config, error) {
 			cfg.IncludeExtensions[ext] = true
 		}
 	}
+	if len(cfg.IncludeExtensions) == 1 && cfg.IncludeExtensions[".mkv"] {
+		cfg.warnIfSet("INCLUDE_EXTENSIONS")
+	}
 
 	return cfg, nil
 }
@@ -275,6 +285,17 @@ func (c *Config) loadModes() error {
 	if c.DirMode, err = parseMode("DIR_MODE", defDir); err != nil {
 		return err
 	}
+	// El valor por defecto depende de PUID y PGID: 0444/0555 si son 0.
+	natFile, natDir := uint32(0440), uint32(0550)
+	if c.FileUID == 0 && c.FileGID == 0 {
+		natFile, natDir = 0444, 0555
+	}
+	if c.FileMode == natFile {
+		c.warnIfSet("FILE_MODE")
+	}
+	if c.DirMode == natDir {
+		c.warnIfSet("DIR_MODE")
+	}
 	return nil
 }
 
@@ -291,6 +312,23 @@ func parseMode(name string, fallback uint32) (uint32, error) {
 		return 0, fmt.Errorf("%s=%q no es un permiso octal válido (p. ej. 0440)", name, val)
 	}
 	return uint32(mode), nil
+}
+
+// warnIfSet avisa de que la variable key está definida con su valor por
+// defecto: sobra, o el usuario quería poner otro valor y se equivocó.
+func (c *Config) warnIfSet(key string) {
+	val := strings.TrimSpace(os.Getenv(key))
+	if val == "" {
+		return
+	}
+	c.addWarning(fmt.Sprintf("%s=%q es el valor por defecto: no hace falta definirla (revísala si querías otro valor)", key, val))
+}
+
+// warnIfDefaultPath avisa si la ruta de key, ya normalizada, es la de por defecto.
+func (c *Config) warnIfDefaultPath(key, def string) {
+	if val := strings.TrimSpace(os.Getenv(key)); val != "" && filepath.Clean(val) == def {
+		c.warnIfSet(key)
+	}
 }
 
 func (c *Config) addWarning(warning string) {
@@ -390,6 +428,9 @@ func (c *Config) intEnv(key string, fallback, min, max int) int {
 		c.addWarning(fmt.Sprintf("%s=%q no es válido (entero entre %d y %d); se usa %d", key, val, min, max, fallback))
 		return fallback
 	}
+	if i == fallback {
+		c.warnIfSet(key)
+	}
 	return i
 }
 
@@ -403,6 +444,9 @@ func (c *Config) boolEnv(key string, fallback bool) bool {
 		c.addWarning(fmt.Sprintf("%s=%q no es válido (true o false); se usa %t", key, val, fallback))
 		return fallback
 	}
+	if parsed == fallback {
+		c.warnIfSet(key)
+	}
 	return parsed
 }
 
@@ -415,6 +459,9 @@ func (c *Config) uint32Env(key string) uint32 {
 	if err != nil {
 		c.addWarning(fmt.Sprintf("%s=%q no es un ID numérico válido; se usa 0", key, val))
 		return 0
+	}
+	if i == 0 {
+		c.warnIfSet(key)
 	}
 	return uint32(i)
 }

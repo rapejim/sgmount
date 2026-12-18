@@ -28,6 +28,18 @@ func TestValidationWarnings(t *testing.T) {
 		{"CONTENT_TYPE", "false", func(c *Config) bool { return c.ContentType == "shows" }, true},
 		{"CONTENT_TYPE", "Movies", func(c *Config) bool { return c.ContentType == "movies" }, false},
 		{"PUID", "-1", func(c *Config) bool { return c.FileUID == 0 }, true},
+		// Definida con el valor por defecto: se respeta y se avisa de que sobra.
+		{"CACHE_SIZE_MB", "1024", func(c *Config) bool { return c.CacheSizeMB == 1024 }, true},
+		{"DEBUG_LOGS", "false", func(c *Config) bool { return !c.DebugLogs }, true},
+		{"CONTENT_TYPE", "Shows", func(c *Config) bool { return c.ContentType == "shows" }, true},
+		{"MOUNT_PATH", "/mnt/host/media/", func(c *Config) bool { return c.MountPath == "/mnt/host/media/" }, true},
+		{"MOUNT_PATH", "/mnt/otra", func(c *Config) bool { return c.MountPath == "/mnt/otra" }, false},
+		{"CACHE_DIR", "/cache", func(c *Config) bool { return c.CacheDir == "/cache" }, true},
+		{"INCLUDE_EXTENSIONS", "MKV", func(c *Config) bool { return c.IncludeExtensions[".mkv"] }, true},
+		{"INCLUDE_EXTENSIONS", ".mkv,.mp4", func(c *Config) bool { return c.IncludeExtensions[".mp4"] }, false},
+		{"FILE_MODE", "0440", func(c *Config) bool { return c.FileMode == 0440 }, true},
+		{"FILE_MODE", "0444", func(c *Config) bool { return c.FileMode == 0444 }, false},
+		{"POLL_INTERVAL_MINUTES", "30", func(c *Config) bool { return c.PollInterval == 30*time.Minute }, true},
 		{"EXCLUDE_TOPIC_IDS", "1, x, 3", func(c *Config) bool {
 			return c.ExcludeTopicIDs[1] && c.ExcludeTopicIDs[3] && len(c.ExcludeTopicIDs) == 2
 		}, true},

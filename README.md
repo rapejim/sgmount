@@ -83,7 +83,7 @@ Solo hace falta tocarlas para adaptar sgmount a un entorno concreto (rutas, perm
 
 Los chunks son siempre de 1 MB (el máximo que admite Telegram por petición) y el reparto entre bots ayudantes usa valores fijos probados con varias reproducciones a la vez.
 
-Si una variable tiene un valor inválido o fuera de rango, sgmount usa el valor por defecto y lo indica con un aviso (`Aviso de configuración`) al arrancar.
+Si una variable tiene un valor inválido o fuera de rango, sgmount usa el valor por defecto y lo indica con un aviso (`Aviso de configuración`) al arrancar. Si una variable está definida con su valor por defecto, también avisa: no hace falta definirla, o quizá querías poner otro valor. Define solo las que cambies.
 
 ---
 
