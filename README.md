@@ -168,7 +168,7 @@ secrets:
    sudo mkdir -p /mnt/media/sgmount/media ./cache ./secrets
    sudo chown -R 99:100 /mnt/media/sgmount ./cache ./secrets
    ```
-2. **Guardar la sesión como secret** en `./secrets/telegram_session` con permisos `0600` y propiedad `99:100` (ver [Generación de la sesión](#generación-de-la-sesión-de-usuario); si ya la tienes en el `.env`, sigue [Pasar la sesión de una variable a un fichero](#pasar-la-sesión-de-una-variable-a-un-fichero)).
+2. **Guardar la sesión como secret** en `./secrets/telegram_session` con permisos `0600` y propiedad `99:100` (ver [Generación de la sesión](#generación-de-la-sesión-de-usuario)). Para usar una variable de entorno en su lugar, ver [Usar la sesión en una variable de entorno](#usar-la-sesión-en-una-variable-de-entorno-avanzado).
 3. **Iniciar los contenedores:**
    ```bash
    docker compose up -d
@@ -190,7 +190,7 @@ La plantilla usa `rapejim/sgmount:latest` desde Docker Hub (la última release; 
 
 Los campos `PUID` y `PGID` determinan el propietario y grupo que FUSE reporta para los archivos y carpetas montados. La plantilla propone `99` (`nobody`) y `100` (`users`), valores habituales en Unraid; cámbialos si tus aplicaciones usan otros IDs. El proceso **no** corre como root: usa el usuario sin privilegios `99:100` de la imagen (ver [Seguridad del contenedor](#seguridad-del-contenedor)), así que la carpeta padre del montaje, la de caché y la de secretos del host deben pertenecer a `99:100`.
 
-Rellena `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` y `TELEGRAM_CHAT_ID` antes de iniciar el contenedor. Para la sesión de usuario, la plantilla monta en solo lectura la carpeta de secretos (`/mnt/user/appdata/sgmount/secrets` → `/secrets`): guarda en ella la sesión en un fichero `telegram_session` con permisos `0600` y pon `/secrets/telegram_session` en *Telegram user session file* (`TELEGRAM_STRING_SESSION_FILE`), dejando vacío *Telegram user session*. Pegar la sesión directamente en *Telegram user session* sigue funcionando, pero es menos seguro (ver [Seguridad de la sesión](#seguridad-de-la-sesión)). Los tokens de bots pueden ir igual en `/secrets/telegram_bot_tokens` con *Helper bot tokens file*. Los bots ayudantes son opcionales. El montaje FUSE aparecerá en la subcarpeta `media` de la carpeta padre y puede compartirse con otros contenedores que monten esa ruta con propagación de entrada (`slave`).
+Rellena `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` y `TELEGRAM_CHAT_ID` antes de iniciar el contenedor. Para la sesión de usuario, la plantilla monta en solo lectura la carpeta de secretos (`/mnt/user/appdata/sgmount/secrets` → `/secrets`): guarda en ella la sesión en un fichero `telegram_session` con permisos `0600` y pon `/secrets/telegram_session` en *Telegram user session file* (`TELEGRAM_STRING_SESSION_FILE`), dejando vacío *Telegram user session*. También puedes pegar la sesión en *Telegram user session* (vista avanzada), aunque es menos seguro (ver [Usar la sesión en una variable de entorno](#usar-la-sesión-en-una-variable-de-entorno-avanzado)). Los tokens de bots pueden ir igual en `/secrets/telegram_bot_tokens` con *Helper bot tokens file*. Los bots ayudantes son opcionales. El montaje FUSE aparecerá en la subcarpeta `media` de la carpeta padre y puede compartirse con otros contenedores que monten esa ruta con propagación de entrada (`slave`).
 
 ---
 
@@ -287,32 +287,25 @@ Si sospechas que la sesión se ha filtrado (o dejas de usar sgmount):
 2. Genera una nueva con `auth` (con `-force` para sustituir el fichero) y reinicia el contenedor.
 3. Si se filtró también un token de bot, revócalo en `@BotFather` con `/revoke` y actualiza el fichero de tokens.
 
-### Pasar la sesión de una variable a un fichero
+### Usar la sesión en una variable de entorno (avanzado)
 
-Si empezaste con la sesión en `TELEGRAM_STRING_SESSION`, puedes pasarla a un fichero cuando quieras. **No hace falta regenerar la sesión**: basta con moverla.
+La forma recomendada es el fichero (`TELEGRAM_STRING_SESSION_FILE`). Si tu plataforma no permite montar ficheros de secretos, puedes pasar la sesión en `TELEGRAM_STRING_SESSION` (y los tokens en `TELEGRAM_BOT_TOKENS`, separados por comas), sabiendo que queda visible con `docker inspect` y en la configuración del contenedor (ver [Seguridad de la sesión](#seguridad-de-la-sesión)). Cada arranque lo recuerda con un *Aviso de configuración*.
+
+- **El fichero tiene prioridad.** Si están definidas `TELEGRAM_STRING_SESSION_FILE` y `TELEGRAM_STRING_SESSION`, sgmount usa el fichero, ignora la variable y avisa en los logs. Para usar la variable, deja vacía o elimina la del fichero. Lo mismo ocurre con `TELEGRAM_BOT_TOKENS_FILE` y `TELEGRAM_BOT_TOKENS`.
+- **Para obtener la cadena**, genera la sesión con `auth -print` en una terminal interactiva (ver [Generación de la sesión](#generación-de-la-sesión-de-usuario)) o copia el contenido del fichero de sesión.
 
 **Docker Compose:**
-1. En el directorio del `docker-compose.yml`:
+1. Añade la sesión al `.env` (y los tokens, si usas bots ayudantes):
    ```bash
-   mkdir -p secrets
-   (umask 077; grep '^TELEGRAM_STRING_SESSION=' .env | cut -d= -f2- > secrets/telegram_session)
-   chmod 600 secrets/telegram_session
+   TELEGRAM_STRING_SESSION=<sesión>
+   TELEGRAM_BOT_TOKENS=<token1>,<token2>
    ```
-   Con bots ayudantes, haz lo mismo con `TELEGRAM_BOT_TOKENS` en `secrets/telegram_bot_tokens` y descomenta sus líneas en el `docker-compose.yml`.
-2. Elimina `TELEGRAM_STRING_SESSION` (y `TELEGRAM_BOT_TOKENS`) del `.env`. Si se te olvida, sgmount usará el fichero y avisará en los logs.
-3. `docker compose up -d` y comprueba en `docker compose logs sgmount` que no aparece ningún *Aviso de configuración* sobre la sesión.
+2. En el `docker-compose.yml`, quita `TELEGRAM_STRING_SESSION_FILE` y `TELEGRAM_BOT_TOKENS_FILE` de `environment`, y las secciones `secrets` del servicio y del final del fichero.
+3. Protege el `.env`: `chmod 600 .env`. No lo subas a ningún repositorio.
 
-**Unraid:**
-1. Desde la consola del servidor, crea el fichero sin que la sesión quede en el historial de la shell:
-   ```bash
-   mkdir -p /mnt/user/appdata/sgmount/secrets
-   (umask 077; cat > /mnt/user/appdata/sgmount/secrets/telegram_session)
-   # pega la sesión, pulsa Intro y después Ctrl+D
-   chmod 600 /mnt/user/appdata/sgmount/secrets/telegram_session
-   ```
-2. En el contenedor: *Telegram user session file* = `/secrets/telegram_session` y **vacía** *Telegram user session*. Aplica y revisa los logs.
+**Unraid:** pega la sesión en *Telegram user session* (y los tokens en *Helper bot tokens*) y deja **vacíos** *Telegram user session file* y *Helper bot tokens file*. Ambos campos están en la vista avanzada de la plantilla.
 
-Si la sesión ha estado alguna vez en logs, capturas o copias de seguridad sin cifrar, revócala y genera una nueva (ver arriba).
+Si la sesión ha estado alguna vez en logs, capturas o copias de seguridad sin cifrar, revócala y genera una nueva (ver [Revocar la sesión](#revocar-la-sesión)).
 
 ---
 
