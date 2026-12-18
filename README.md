@@ -51,11 +51,9 @@ Con las variables básicas basta para la mayoría de instalaciones: el resto tie
 | :--- | :--- | :--- |
 | `TELEGRAM_API_ID` | *(Requerida)* | ID de aplicación obtenido en my.telegram.org. |
 | `TELEGRAM_API_HASH` | *(Requerida)* | Hash de aplicación obtenido en my.telegram.org. |
-| `TELEGRAM_STRING_SESSION_FILE` | *(Recomendada)* | Ruta, dentro del contenedor, a un fichero con la sesión de usuario (p. ej. `/run/secrets/telegram_session`). Hace falta esta o `TELEGRAM_STRING_SESSION`; si están las dos, gana el fichero y se registra un aviso. |
-| `TELEGRAM_STRING_SESSION` | *Alternativa* | Sesión de usuario en una variable de entorno. Funciona, pero es visible con `docker inspect` y se registra un aviso recomendando el fichero. |
+| `TELEGRAM_STRING_SESSION_FILE` | *(Recomendada)* | Ruta, dentro del contenedor, a un fichero con la sesión de usuario (p. ej. `/run/secrets/telegram_session`). Es la forma recomendada; la alternativa en variable (`TELEGRAM_STRING_SESSION`) está en las avanzadas. Si están las dos, gana el fichero y se registra un aviso. |
 | `TELEGRAM_CHAT_ID` | *(Requerida)* | ID del supergrupo / foro de Telegram (ej: `-1001234567890`). |
-| `TELEGRAM_BOT_TOKENS_FILE` | *Opcional* | Ruta a un fichero con los tokens de bots ayudantes, separados por comas o uno por línea. Tiene precedencia sobre `TELEGRAM_BOT_TOKENS`. Los bots reparten las descargas: el Userbot descarga el principio de cada fichero y, si se sigue leyendo (una reproducción), se lo reenvía a un bot y añade más bots según la demanda. |
-| `TELEGRAM_BOT_TOKENS` | *Opcional* | Tokens de bots ayudantes separados por comas (alternativa menos segura al fichero). |
+| `TELEGRAM_BOT_TOKENS_FILE` | *Opcional* | Ruta a un fichero con los tokens de bots ayudantes, separados por comas o uno por línea. Tiene precedencia sobre `TELEGRAM_BOT_TOKENS` (avanzadas). Los bots reparten las descargas: el Userbot descarga el principio de cada fichero y, si se sigue leyendo (una reproducción), se lo reenvía a un bot y añade más bots según la demanda. |
 | `CONTENT_TYPE` | `shows` | `shows` organiza los archivos en carpetas por tema. `movies` deja las películas sueltas en la raíz y agrupa las partes identificadas por `ptX` o `partX` antes de la extensión en una carpeta con el nombre de su tema. |
 | `PUID` | `0` | Propietario de archivos y carpetas del montaje: **el usuario con el que corre Plex** (en Unraid suele ser `99`). Ver [Quién puede leer el montaje](#quién-puede-leer-el-montaje). |
 | `PGID` | `0` | Grupo de archivos y carpetas del montaje: el grupo de Plex (en Unraid suele ser `100`). |
@@ -71,6 +69,8 @@ Solo hace falta tocarlas para adaptar sgmount a un entorno concreto (rutas, perm
 
 | Variable | Por defecto | Descripción |
 | :--- | :--- | :--- |
+| `TELEGRAM_STRING_SESSION` | *Vacío* | Alternativa menos segura a `TELEGRAM_STRING_SESSION_FILE`: la sesión de usuario en una variable de entorno, visible con `docker inspect`. Funciona, pero se registra un aviso recomendando el fichero. |
+| `TELEGRAM_BOT_TOKENS` | *Vacío* | Alternativa menos segura a `TELEGRAM_BOT_TOKENS_FILE`: tokens de bots ayudantes separados por comas. |
 | `MOUNT_PATH` | `/mnt/host/media` | Ruta, dentro del contenedor, donde se monta el sistema FUSE. Por defecto es la subcarpeta `media` de la carpeta padre que se enlaza en `/mnt/host` (ver [Montaje colgado](#montaje-colgado-transport-endpoint-is-not-connected)). Si no está definida y el contenedor aún enlaza `/mnt/telegram` (instalaciones anteriores a v0.13), se monta ahí con un aviso. |
 | `CACHE_DIR` | `/cache` | Ruta para guardar `metadata.json` y el progreso temporal de sincronización (`search_progress.json`). |
 | `FILE_MODE` | `0440` | Permisos (octal) de los archivos del montaje. Con `PUID` y `PGID` a `0` el valor por defecto es `0444`. |
