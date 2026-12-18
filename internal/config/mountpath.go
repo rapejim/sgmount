@@ -12,9 +12,9 @@ const (
 	// DefaultMountPath es el punto de montaje por defecto: una subcarpeta de
 	// /mnt/host, donde se enlaza la carpeta padre del host. Así, si el
 	// contenedor muere sin desmontar (docker kill), Docker no comprueba la
-	// ruta colgada al arrancar y sgmount la desmonta él mismo (SGM-021).
+	// ruta colgada al arrancar y sgmount la desmonta él mismo.
 	DefaultMountPath = "/mnt/host/media"
-	// LegacyMountPath es el punto de montaje por defecto hasta v0.12.
+	// LegacyMountPath es el punto de montaje por defecto antes de v1.0.
 	LegacyMountPath = "/mnt/telegram"
 )
 

@@ -1,4 +1,4 @@
-# Actualizaciones automáticas de dependencias (SGM-005). Cada ecosistema abre
+# Actualizaciones automáticas de dependencias. Cada ecosistema abre
 # como mucho un PR agrupado por semana contra develop.
 #
 # Al actualizar la imagen golang del Dockerfile, actualiza también la directiva

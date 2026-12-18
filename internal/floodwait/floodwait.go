@@ -1,5 +1,5 @@
 // Package floodwait reúne lo necesario para acotar las esperas por FLOOD_WAIT
-// de Telegram (SGM-015):
+// de Telegram:
 //
 //   - Error y ErrExceeded: el error que devuelve una petición cuando la espera
 //     que pide Telegram no cabe en el tope disponible.

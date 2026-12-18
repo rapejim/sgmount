@@ -34,7 +34,7 @@ type RootNode struct {
 	limiter             *stream.Limiter
 }
 
-// Modes son los permisos de los ficheros y carpetas del montaje (SGM-008). Con
+// Modes son los permisos de los ficheros y carpetas del montaje. Con
 // default_permissions el kernel los aplica junto con PUID/PGID.
 type Modes struct {
 	File uint32
@@ -44,7 +44,7 @@ type Modes struct {
 // DefaultModes deja leer solo al propietario y al grupo.
 var DefaultModes = Modes{File: 0440, Dir: 0550}
 
-// SetLimiter fija el límite global de descargas de chunks (SGM-016). Debe
+// SetLimiter fija el límite global de descargas de chunks. Debe
 // llamarse antes de montar.
 func (r *RootNode) SetLimiter(l *stream.Limiter) { r.limiter = l }
 
@@ -98,7 +98,7 @@ var _ = (gofuse.NodeLookuper)((*RootNode)(nil))
 // movies, también las películas sueltas.
 //
 // Los nombres salen del índice de nombres visibles del MetadataStore: saneados
-// y únicos en el directorio (SGM-012), los mismos que acepta Lookup.
+// y únicos en el directorio, los mismos que acepta Lookup.
 func (r *RootNode) Readdir(ctx context.Context) (gofuse.DirStream, syscall.Errno) {
 	topics := r.metaStore.TopicEntries()
 	var files []cache.FileEntry
@@ -318,7 +318,7 @@ func (fn *FileNode) fileParallelism() func() int {
 // FileHandle maneja las llamadas de lectura Read() desde el kernel de Linux.
 type FileHandle struct {
 	reader *stream.FileReader
-	access *stream.Access // patrón de acceso de este descriptor (SGM-016)
+	access *stream.Access // patrón de acceso de este descriptor
 }
 
 var _ = (gofuse.FileReader)((*FileHandle)(nil))
@@ -388,7 +388,7 @@ func Mount(
 		MountOptions: fuse.MountOptions{
 			AllowOther: true, // Requerido para compartir FUSE con otros contenedores (Plex)
 			// El kernel aplica propietario (PUID/PGID) y modos: sin esta opción
-			// cualquier usuario del host podría leer el montaje (SGM-008).
+			// cualquier usuario del host podría leer el montaje.
 			Options: []string{"default_permissions"},
 			FsName:  "sgmount",
 			Name:    "sgmount",

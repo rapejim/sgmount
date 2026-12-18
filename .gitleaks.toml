@@ -1,4 +1,4 @@
-# Configuración de gitleaks (SGM-022): reglas por defecto más los valores de
+# Configuración de gitleaks: reglas por defecto más los valores de
 # ejemplo conocidos, que no son secretos.
 [extend]
 useDefault = true

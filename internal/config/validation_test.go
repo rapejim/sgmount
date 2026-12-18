@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// SGM-013: los valores inválidos o fuera de rango usan el valor por defecto
+// Los valores inválidos o fuera de rango usan el valor por defecto
 // y dejan un aviso; los válidos se respetan sin avisos.
 func TestValidationWarnings(t *testing.T) {
 	cases := []struct {

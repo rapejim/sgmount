@@ -16,8 +16,7 @@ import (
 // cuenta: un ID equivocado en messages.deleteMessages (con Revoke) borraría un
 // mensaje de cualquier chat privado del Userbot, para ambas partes. Por eso
 // sgmount solo borra un ID después de comprobar en Telegram que es un mensaje
-// saliente, del chat privado con el bot ayudante y con el texto esperado
-// (SGM-019).
+// saliente, del chat privado con el bot ayudante y con el texto esperado.
 
 const (
 	// helperCleanupTimeout acota cada limpieza en segundo plano.

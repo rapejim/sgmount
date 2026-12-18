@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 )
 
-// Ficheros de caché (SGM-011). metadata.json y search_progress.json contienen
+// Ficheros de caché. metadata.json y search_progress.json contienen
 // access_hash, file_reference e IDs de mensaje del grupo: solo debe leerlos el
 // usuario del proceso. Se escriben de forma atómica y duradera para que un corte
 // de luz no deje un fichero vacío o truncado.

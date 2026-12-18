@@ -25,7 +25,7 @@ func assertValidUniqueNames(t *testing.T, names []string) {
 	}
 }
 
-// SGM-012: con títulos y nombres hostiles, cada tema y cada fichero tienen un
+// Con títulos y nombres hostiles, cada tema y cada fichero tienen un
 // nombre válido y único, y Lookup encuentra exactamente lo que lista Readdir.
 func TestMetadataStoreSanitizesAndDeduplicatesNames(t *testing.T) {
 	store := NewMetadataStore("")

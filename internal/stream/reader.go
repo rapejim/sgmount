@@ -24,7 +24,7 @@ type ChunkFetcherFunc func(ctx context.Context, file *model.FileItem, partIndex 
 var errFetchAborted = errors.New("descarga de chunk abortada")
 
 // errBadChunkLen indica un chunk cuya longitud no coincide con la esperada
-// según el tamaño del fichero (SGM-017). No se guarda en caché.
+// según el tamaño del fichero. No se guarda en caché.
 var errBadChunkLen = errors.New("chunk de longitud inesperada")
 
 // errPrefetchSkipped lo devuelve una precarga que no obtuvo hueco de descarga
@@ -32,7 +32,7 @@ var errBadChunkLen = errors.New("chunk de longitud inesperada")
 var errPrefetchSkipped = errors.New("precarga omitida por el límite de descargas simultáneas")
 
 // seqMinChunks es cuántos chunks seguidos debe haber leído un descriptor antes
-// de que empiece la precarga (SGM-016). Así las lecturas aleatorias (ffprobe
+// de que empiece la precarga. Así las lecturas aleatorias (ffprobe
 // leyendo cabecera y cola) no disparan descargas de más.
 const seqMinChunks = 2
 
@@ -109,7 +109,7 @@ type FileReader struct {
 	// descriptor propio.
 	access Access
 
-	// Un único prefetcher por fichero (SGM-016): mientras corre, las nuevas
+	// Un único prefetcher por fichero: mientras corre, las nuevas
 	// peticiones solo sustituyen a la pendiente.
 	prefetchMu      sync.Mutex
 	prefetchRunning bool
@@ -233,7 +233,7 @@ func (r *FileReader) ReadAtAccess(ctx context.Context, p []byte, offset int64, a
 
 		if inChunkOffset < 0 || inChunkOffset >= int64(len(chunkData)) {
 			// No debería ocurrir: fetchAndStore valida la longitud. Una lectura
-			// parcial sin error daría un vídeo truncado (SGM-017).
+			// parcial sin error daría un vídeo truncado.
 			return totalRead, fmt.Errorf("chunk %d: %w (%d bytes)", chunkIdx, errBadChunkLen, len(chunkData))
 		}
 
@@ -250,7 +250,7 @@ func (r *FileReader) ReadAtAccess(ctx context.Context, p []byte, offset int64, a
 	}
 
 	// Precarga en segundo plano de los siguientes chunks, solo si el acceso
-	// es secuencial (SGM-016).
+	// es secuencial.
 	if window := acc.observe(offset, offset+int64(totalRead), r.chunkSize, r.prefetchChunks); window > 0 {
 		r.schedulePrefetch(prefetchReq{start: endChunk + 1, window: window})
 	}
@@ -341,7 +341,7 @@ func (r *FileReader) fetchAndStore(ctx context.Context, partIndex int, flight *i
 		r.inflightMu.Unlock()
 	}()
 
-	// 3. Reservar hueco en el límite global de descargas (SGM-016). La
+	// 3. Reservar hueco en el límite global de descargas. La
 	// precarga no espera: si no hay hueco, se omite.
 	prefetch := isPrefetch(ctx)
 	waitStart := time.Now()

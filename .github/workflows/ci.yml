@@ -5,7 +5,7 @@ on:
   push:
     branches:
       - '**'
-    # Releases: vX.Y.Z publica la versión y latest (SGM-004).
+    # Releases: vX.Y.Z publica la versión y latest.
     tags:
       - 'v*.*.*'
 
@@ -17,7 +17,7 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 # Acciones fijadas por SHA de commit completo con la versión en comentario
-# (SGM-003); Dependabot (ecosistema github-actions) mantiene SHA y comentario.
+#; Dependabot (ecosistema github-actions) mantiene SHA y comentario.
 jobs:
   ci:
     runs-on: ubuntu-latest
@@ -27,9 +27,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # El token de GITHUB_TOKEN no se guarda en .git/config: ningún paso
-          # posterior lo necesita y así no queda al alcance de otras acciones (SGM-003).
+          # posterior lo necesita y así no queda al alcance de otras acciones.
           persist-credentials: false
-          # Historial completo para buscar secretos en todos los commits (SGM-022).
+          # Historial completo para buscar secretos en todos los commits.
           fetch-depth: 0
 
       - name: Set up Go
@@ -43,7 +43,7 @@ jobs:
         run: go version
 
       # go.mod/go.sum ordenados y verificados: el Dockerfile ya no ejecuta
-      # go mod tidy y compila exactamente lo revisado (SGM-006).
+      # go mod tidy y compila exactamente lo revisado.
       - name: Module check (tidy + verify)
         run: make tidy-check
 
@@ -54,22 +54,22 @@ jobs:
         run: make test
 
       # Falla si hay vulnerabilidades conocidas alcanzables en el código, sus
-      # dependencias o la biblioteca estándar del toolchain (SGM-005).
+      # dependencias o la biblioteca estándar del toolchain.
       - name: Vulnerability check (govulncheck)
         run: make vuln
 
-      # go vet, staticcheck y gosec (SGM-022).
+      # go vet, staticcheck y gosec.
       - name: Static analysis
         run: make lint
 
-      # Secretos en todo el historial de git (SGM-022).
+      # Secretos en todo el historial de git.
       - name: Secret scan (gitleaks)
         run: make secrets
   publish:
     needs: ci
     # Cada repositorio publica únicamente en sus propios registries.
     # Los eventos pull_request nunca publican imágenes, y main tampoco: solo
-    # recibe código estable y se publica al crear un tag de release (SGM-004).
+    # recibe código estable y se publica al crear un tag de release.
     # Un tag solo publica si lo sube el dueño del repo; además se comprueba
     # abajo que el commit esté en main (sustituye a una regla de tags, que no
     # está disponible en repos privados del plan gratuito).
@@ -96,7 +96,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # El token de GITHUB_TOKEN no se guarda en .git/config: ningún paso
-          # posterior lo necesita y así no queda al alcance de otras acciones (SGM-003).
+          # posterior lo necesita y así no queda al alcance de otras acciones.
           persist-credentials: false
 
       # Una release solo se publica si el tag es vX.Y.Z exacto y apunta a un
@@ -248,7 +248,7 @@ jobs:
           # Un fallo de la caché no debe impedir publicar.
           cache-from: type=gha,scope=docker-publish
           cache-to: type=gha,scope=docker-publish,mode=max,ignore-error=true
-          # Atestaciones adjuntas a la imagen (SGM-004): procedencia completa
+          # Atestaciones adjuntas a la imagen: procedencia completa
           # (commit, workflow, Dockerfile, imágenes base) y SBOM (paquetes y
           # módulos que contiene). El generador del SBOM se fija por digest:
           # por defecto BuildKit usaría una etiqueta móvil.

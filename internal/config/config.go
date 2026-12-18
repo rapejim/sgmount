@@ -22,7 +22,7 @@ type Config struct {
 	DebugLogs   bool
 	FileUID     uint32
 	FileGID     uint32
-	// Permisos del montaje (SGM-008). Por defecto 0440/0550: solo leen el
+	// Permisos del montaje. Por defecto 0440/0550: solo leen el
 	// propietario (PUID) y el grupo (PGID).
 	FileMode uint32
 	DirMode  uint32
@@ -55,10 +55,10 @@ type Config struct {
 	ChunkSize      int // en bytes (normalmente 1024 * 1024 = 1MB)
 	PrefetchChunks int
 	// MaxDownloads es el máximo de descargas de chunks simultáneas de todo el
-	// proceso (SGM-016).
+	// proceso.
 	MaxDownloads int
 
-	// Topes de espera por FLOOD_WAIT (SGM-015). Ver LoadFromEnv.
+	// Topes de espera por FLOOD_WAIT. Ver LoadFromEnv.
 	ReadFloodWaitMax time.Duration
 	SyncFloodWaitMax time.Duration
 
@@ -67,7 +67,7 @@ type Config struct {
 	Warnings []string
 }
 
-// Variables con secretos (SGM-009). Cada una admite la variante <NOMBRE>_FILE
+// Variables con secretos. Cada una admite la variante <NOMBRE>_FILE
 // con la ruta a un fichero que contiene el valor (Docker secrets, Unraid).
 const (
 	EnvStringSession = "TELEGRAM_STRING_SESSION"
@@ -127,7 +127,7 @@ func LoadFromEnv() (*Config, error) {
 		IncludeExtensions: make(map[string]bool),
 	}
 	// Un valor inválido o fuera de rango usa el valor por defecto y deja un
-	// aviso en el log, en lugar de sustituirse en silencio (SGM-013).
+	// aviso en el log, en lugar de sustituirse en silencio.
 	mountPath, legacy := ResolveMountPath()
 	cfg.MountPath = mountPath
 	if legacy {
@@ -163,7 +163,7 @@ func LoadFromEnv() (*Config, error) {
 	}
 
 	// Secretos: la sesión da control total de la cuenta de Telegram y los
-	// tokens, de cada bot. Se prefieren desde fichero (SGM-009).
+	// tokens, de cada bot. Se prefieren desde fichero.
 	session, warning, err := loadSecret(EnvStringSession)
 	if err != nil {
 		return nil, err
@@ -257,7 +257,7 @@ func LoadFromEnv() (*Config, error) {
 
 // HelperConfig devuelve la configuración de un bot ayudante: una copia con
 // solo su propio token y sin la sesión del Userbot, que los bots no usan y no
-// deben poder filtrar (SGM-009). Los mapas de filtros se comparten porque son
+// deben poder filtrar. Los mapas de filtros se comparten porque son
 // de solo lectura tras LoadFromEnv.
 func (c *Config) HelperConfig(token string) *Config {
 	helper := *c
@@ -339,7 +339,7 @@ func loadSecret(name string) (value, warning string, err error) {
 	if err != nil {
 		// El error de os incluye la ruta, nunca el contenido.
 		if errors.Is(err, fs.ErrPermission) {
-			// El contenedor no corre como root (SGM-007): el fichero (0600)
+			// El contenedor no corre como root: el fichero (0600)
 			// debe pertenecer al UID/GID del proceso.
 			uid, gid := os.Getuid(), os.Getgid()
 			return "", "", fmt.Errorf("no se pudo leer %s: %w (el proceso corre como uid=%d gid=%d; en el host, ejecuta: chown %d:%d sobre el fichero y mantén permisos 0600)", fileVar, err, uid, gid, uid, gid)

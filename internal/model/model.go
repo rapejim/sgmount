@@ -36,7 +36,7 @@ type FileLocationInput struct {
 
 // ChunkLen devuelve los bytes que debe medir el chunk partIndex de tamaño
 // chunkSize: chunkSize, salvo el último, que mide lo que quede del fichero.
-// Fuera del fichero devuelve 0 (SGM-017).
+// Fuera del fichero devuelve 0.
 func (f *FileItem) ChunkLen(partIndex, chunkSize int) int {
 	offset := int64(partIndex) * int64(chunkSize)
 	if partIndex < 0 || chunkSize <= 0 || offset >= f.FileSize {

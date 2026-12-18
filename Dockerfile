@@ -3,8 +3,8 @@
 # ==============================================================================
 
 # --- Etapa 1: Compilación ---
-# La versión de Go debe coincidir con la directiva toolchain de go.mod (SGM-005).
-# Imágenes base fijadas por digest del índice multi-arch (SGM-003); Dependabot
+# La versión de Go debe coincidir con la directiva toolchain de go.mod.
+# Imágenes base fijadas por digest del índice multi-arch; Dependabot
 # propone las actualizaciones de etiqueta y digest.
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS builder
 
@@ -18,7 +18,7 @@ RUN apk add --no-cache git ca-certificates
 
 # Dependencias primero (capa cacheable): se descargan exactamente las versiones
 # de go.mod/go.sum y se verifican sus sumas. Nunca se ejecuta go mod tidy en el
-# build (SGM-006): podría cambiar las dependencias respecto a lo revisado en el
+# build: podría cambiar las dependencias respecto a lo revisado en el
 # repositorio. Que go.mod/go.sum estén ordenados lo comprueba la CI (make tidy-check).
 #
 # Caché de módulos y de compilación de Go en cache mounts de BuildKit: no
@@ -48,7 +48,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # --- Etapa 2: Imagen Final Ligera ---
 FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 
-# Usuario sin privilegios con el que corre sgmount (SGM-007). Por defecto
+# Usuario sin privilegios con el que corre sgmount. Por defecto
 # 99:100 (nobody:users de Unraid). Con docker compose, que compila la imagen,
 # se puede elegir otro con los build args SGMOUNT_UID y SGMOUNT_GID.
 ARG SGMOUNT_UID=99
@@ -93,13 +93,13 @@ ENV CACHE_DIR=/cache \
     POLL_INTERVAL_MINUTES=30 \
     PREFETCH_CHUNKS=16
 
-# Sano si MOUNT_PATH es un montaje de sgmount y responde (SGM-021). Si el
+# Sano si MOUNT_PATH es un montaje de sgmount y responde. Si el
 # proceso se cuelga, el stat no vuelve y Docker lo marca unhealthy.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
     CMD ["/usr/local/bin/sgmount", "healthcheck"]
 
 # Sin VOLUME para el montaje: un volumen anónimo ocultaría el montaje al host
-# si se olvida el bind (SGM-024).
+# si se olvida el bind.
 VOLUME ["/cache"]
 
 USER ${SGMOUNT_UID}:${SGMOUNT_GID}

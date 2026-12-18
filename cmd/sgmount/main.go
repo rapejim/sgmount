@@ -27,7 +27,7 @@ func main() {
 		os.Exit(healthcheck())
 	}
 	// Como PID 1 del contenedor, sgmount se lanza a sí mismo como proceso hijo
-	// y vigila que el montaje no quede colgado si el hijo cae (SGM-021).
+	// y vigila que el montaje no quede colgado si el hijo cae.
 	if code, supervised := superviseIfInit(); supervised {
 		os.Exit(code)
 	}
@@ -48,24 +48,24 @@ func main() {
 	slog.SetDefault(logger)
 	slog.Info("Iniciando sgmount (Telegram Supergroup FUSE Mount)...", "debug_logs", cfg.DebugLogs)
 	// Los secretos ya están en cfg: se quitan del entorno para que no los
-	// hereden procesos hijos como fusermount (SGM-009).
+	// hereden procesos hijos como fusermount.
 	config.ScrubSecretEnv()
 	for _, warning := range cfg.Warnings {
 		slog.Warn("Aviso de configuración", "detalle", warning)
 	}
-	// Límite blando de memoria de Go alineado con el del contenedor (SGM-007).
+	// Límite blando de memoria de Go alineado con el del contenedor.
 	if soft := runtimeenv.ApplyMemoryLimit(); soft > 0 {
 		slog.Info("Límite de memoria de Go ajustado al del contenedor", "gomemlimit_mib", soft>>20)
 	}
 
 	// Un montaje colgado de una ejecución anterior (caída, kill -9) haría
-	// fallar el arranque con "transport endpoint is not connected" (SGM-021).
+	// fallar el arranque con "transport endpoint is not connected".
 	if _, err := fusefs.RecoverStale(cfg.MountPath); err != nil {
 		slog.Error("No se pudo recuperar el punto de montaje colgado", "mount_path", cfg.MountPath, "err", err)
 		os.Exit(1)
 	}
 
-	// El contenedor no corre como root (SGM-007): sin permiso de escritura en
+	// El contenedor no corre como root: sin permiso de escritura en
 	// estas carpetas, fusermount no puede montar y la caché no se guarda.
 	// Mejor fallar al arrancar con la orden chown que hay que ejecutar.
 	// Con la carpeta padre enlazada (MOUNT_PATH por defecto, /mnt/host/media),
@@ -134,7 +134,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Resumen periódico de descargas (SGM-016), solo si hubo actividad.
+	// Resumen periódico de descargas, solo si hubo actividad.
 	go downloadLimiter.LogStats(ctx, downloadStatsInterval)
 
 	// Manejo de señales de terminación para desmontaje limpio

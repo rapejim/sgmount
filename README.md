@@ -71,7 +71,7 @@ Solo hace falta tocarlas para adaptar sgmount a un entorno concreto (rutas, perm
 | :--- | :--- | :--- |
 | `TELEGRAM_STRING_SESSION` | *Vacío* | Alternativa menos segura a `TELEGRAM_STRING_SESSION_FILE`: la sesión de usuario en una variable de entorno, visible con `docker inspect`. Funciona, pero se registra un aviso recomendando el fichero. |
 | `TELEGRAM_BOT_TOKENS` | *Vacío* | Alternativa menos segura a `TELEGRAM_BOT_TOKENS_FILE`: tokens de bots ayudantes separados por comas. |
-| `MOUNT_PATH` | `/mnt/host/media` | Ruta, dentro del contenedor, donde se monta el sistema FUSE. Por defecto es la subcarpeta `media` de la carpeta padre que se enlaza en `/mnt/host` (ver [Montaje colgado](#montaje-colgado-transport-endpoint-is-not-connected)). Si no está definida y el contenedor aún enlaza `/mnt/telegram` (instalaciones anteriores a v0.13), se monta ahí con un aviso. |
+| `MOUNT_PATH` | `/mnt/host/media` | Ruta, dentro del contenedor, donde se monta el sistema FUSE. Por defecto es la subcarpeta `media` de la carpeta padre que se enlaza en `/mnt/host` (ver [Montaje colgado](#montaje-colgado-transport-endpoint-is-not-connected)). Si no está definida y el contenedor aún enlaza `/mnt/telegram` (instalaciones anteriores a v1.0), se monta ahí con un aviso. |
 | `CACHE_DIR` | `/cache` | Ruta para guardar `metadata.json` y el progreso temporal de sincronización (`search_progress.json`). |
 | `FILE_MODE` | `0440` | Permisos (octal) de los archivos del montaje. Con `PUID` y `PGID` a `0` el valor por defecto es `0444`. |
 | `DIR_MODE` | `0550` | Permisos (octal) de las carpetas del montaje. Con `PUID` y `PGID` a `0` el valor por defecto es `0555`. |
@@ -96,7 +96,7 @@ services:
   sgmount:
     build:
       context: .
-      args:                 # usuario sin privilegios del proceso (SGM-007)
+      args:                 # usuario sin privilegios del proceso
         SGMOUNT_UID: "99"
         SGMOUNT_GID: "100"
     container_name: sgmount
@@ -225,7 +225,7 @@ Si necesitas ver la cadena (por ejemplo, para pegarla en otro sistema), usa `-pr
 
 ## Quién puede leer el montaje
 
-El montaje usa `allow_other` para que Plex, en otro contenedor, pueda leerlo, y `default_permissions` para que el kernel aplique propietario y permisos (SGM-008). Por defecto:
+El montaje usa `allow_other` para que Plex, en otro contenedor, pueda leerlo, y `default_permissions` para que el kernel aplique propietario y permisos. Por defecto:
 
 - Archivos `0440` y carpetas `0550`, con propietario `PUID` y grupo `PGID`: **solo los leen ese usuario y los miembros de ese grupo**. Cualquier otro usuario del host recibe `Permission denied`.
 - La carpeta raíz del montaje tiene como propietario al usuario del proceso de sgmount (`99` por defecto) y como grupo `PGID`; ese usuario puede listar los nombres de la raíz, pero no entrar en las carpetas ni abrir archivos.
@@ -237,7 +237,7 @@ Si necesitas otro reparto, ajusta `FILE_MODE` y `DIR_MODE` (por ejemplo `0444` y
 
 ## Seguridad del contenedor
 
-sgmount necesita montar un sistema FUSE y compartirlo con el host, lo que exige `/dev/fuse`, la capacidad `SYS_ADMIN` y desactivar AppArmor para el contenedor. Para reducir lo que podría hacer un atacante que comprometiera el proceso (SGM-007):
+sgmount necesita montar un sistema FUSE y compartirlo con el host, lo que exige `/dev/fuse`, la capacidad `SYS_ADMIN` y desactivar AppArmor para el contenedor. Para reducir lo que podría hacer un atacante que comprometiera el proceso:
 
 - **El proceso no es root ni tiene capacidades.** Corre como el usuario `99:100` de la imagen (configurable al compilar con `SGMOUNT_UID`/`SGMOUNT_GID`). El montaje lo hace `fusermount3`, un programa setuid del paquete `fuse3` que solo sabe montar y desmontar FUSE; es el único que aprovecha `SYS_ADMIN`.
 - **`cap_drop: ALL` + `cap_add: SYS_ADMIN`**: ninguna otra capacidad.
@@ -293,9 +293,9 @@ Si enlazas directamente el punto de montaje (como en versiones anteriores, en `/
 sudo fusermount3 -uz /mnt/media/telegram || sudo umount -l /mnt/media/telegram
 ```
 
-### Migrar a la carpeta padre (desde v0.12 o anteriores)
+### Migrar a la carpeta padre (desde versiones anteriores a v1.0)
 
-Hasta v0.12, el punto de montaje por defecto era `/mnt/telegram` y se enlazaba directamente. Desde v0.13 es `/mnt/host/media` y se enlaza la carpeta padre. Si actualizas sin cambiar nada, sgmount detecta que `/mnt/telegram` sigue enlazada, monta ahí como antes y avisa al arrancar. Para migrar, con los contenedores parados:
+Antes de v1.0, el punto de montaje por defecto era `/mnt/telegram` y se enlazaba directamente. Desde v1.0 es `/mnt/host/media` y se enlaza la carpeta padre. Si actualizas sin cambiar nada, sgmount detecta que `/mnt/telegram` sigue enlazada, monta ahí como antes y avisa al arrancar. Para migrar, con los contenedores parados:
 
 1. Crea una carpeta padre exclusiva de sgmount, propiedad de `99:100` (p. ej. `/mnt/media/sgmount` o, en Unraid, `/mnt/user/sgmount`).
 2. En sgmount, sustituye el enlace de `/mnt/telegram` por uno de esa carpeta a `/mnt/host` (`rshared`; en Unraid, *Read/Write - Shared*) y quita `MOUNT_PATH` si la tenías definida.

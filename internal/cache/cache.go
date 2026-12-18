@@ -95,14 +95,14 @@ func (c *MemoryChunkCache) Put(fileID int64, partIndex int, data []byte) {
 }
 
 // TopicEntry es un tema tal como se publica en el montaje: Name es su nombre
-// de carpeta saneado y único (SGM-012); Topic.Title conserva el título original.
+// de carpeta saneado y único; Topic.Title conserva el título original.
 type TopicEntry struct {
 	Name  string
 	Topic *model.Topic
 }
 
 // FileEntry es un fichero tal como se publica en el montaje: Name es su nombre
-// saneado y único en su directorio (SGM-012); File.FileName conserva el
+// saneado y único en su directorio; File.FileName conserva el
 // nombre original de Telegram.
 type FileEntry struct {
 	Name string
@@ -131,7 +131,7 @@ type MetadataStore struct {
 
 	// Índice de la raíz cuando no hay índice plano (tema 0): caché de otro
 	// modo de contenido publicada como movies. Se calcula la primera vez que
-	// se pide y se invalida en cada rebuildNamesLocked (SGM-018).
+	// se pide y se invalida en cada rebuildNamesLocked.
 	rootFallbackEntries []FileEntry
 	rootFallbackByName  map[string]*model.FileItem
 }
@@ -414,7 +414,7 @@ func (s *MetadataStore) RootFileEntries() []FileEntry {
 }
 
 // LookupRootFile busca por nombre visible un archivo publicado en la raíz. Es
-// una búsqueda en mapa con y sin índice plano (SGM-018).
+// una búsqueda en mapa con y sin índice plano.
 func (s *MetadataStore) LookupRootFile(name string) (*model.FileItem, bool) {
 	s.mu.RLock()
 	if _, flat := s.filesByTopic[0]; flat {
@@ -457,7 +457,7 @@ func (s *MetadataStore) rootFallback() ([]FileEntry, map[string]*model.FileItem)
 }
 
 // rebuildNamesLocked recalcula el índice de nombres visibles a partir de los
-// temas y archivos indexados (SGM-012). Se llama con s.mu tomado en escritura
+// temas y archivos indexados. Se llama con s.mu tomado en escritura
 // tras cada cambio. El resultado depende solo del contenido del índice, no del
 // orden en que llegó, así que los nombres son estables entre sincronizaciones.
 func (s *MetadataStore) rebuildNamesLocked() {

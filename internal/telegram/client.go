@@ -72,7 +72,7 @@ type Client struct {
 	helperCancel      context.CancelFunc
 	onHelperIncoming  func(helperIncoming)
 	// selfID es el ID de usuario del Userbot. En un bot ayudante es el único
-	// remitente cuyos mensajes se aceptan (SGM-020).
+	// remitente cuyos mensajes se aceptan.
 	selfID       int64
 	userReadMu   sync.Mutex
 	userReads    map[int64]time.Time
@@ -80,7 +80,7 @@ type Client struct {
 	chunkFlights map[chunkRequestKey]*chunkFlight
 
 	// floodGate recuerda el FLOOD_WAIT activo de upload.getFile en esta cuenta
-	// para rechazar en el acto las descargas que no puedan esperarlo (SGM-015).
+	// para rechazar en el acto las descargas que no puedan esperarlo.
 	floodGate floodwait.Gate
 
 	// ready publica a los lectores concurrentes (FUSE) que rawAPI, peer, channel,

@@ -13,7 +13,7 @@ import (
 	fusefs "github.com/rapejim/sgmount/internal/fuse"
 )
 
-// Supervisión del montaje (SGM-021).
+// Supervisión del montaje.
 //
 // Si sgmount cae (pánico, OOM, kill -9) sin desmontar, el montaje queda
 // colgado en el host y Docker ya no puede arrancar el contenedor: comprueba la

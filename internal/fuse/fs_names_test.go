@@ -48,7 +48,7 @@ func readDirNames(t *testing.T, dir string) []string {
 	return names
 }
 
-// SGM-012: con títulos y nombres de fichero hostiles el montaje lista
+// Con títulos y nombres de fichero hostiles el montaje lista
 // correctamente y todas las entradas siguen siendo accesibles.
 func TestMountListsHostileNames(t *testing.T) {
 	store := cache.NewMetadataStore("")

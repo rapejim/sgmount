@@ -6,7 +6,7 @@ import (
 	"github.com/rapejim/sgmount/internal/config"
 )
 
-// SGM-009: el cliente de un bot ayudante no tiene acceso a la sesión del Userbot.
+// El cliente de un bot ayudante no tiene acceso a la sesión del Userbot.
 func TestHelperClientHasNoUserSession(t *testing.T) {
 	user := NewClient(&config.Config{StringSession: "c2Vzc2lvbg==", BotTokens: []string{"111:aaa", "222:bbb"}})
 	for _, token := range user.cfg.BotTokens {

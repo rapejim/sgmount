@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Limiter acota las descargas de chunks de todo el proceso (SGM-016).
+// Limiter acota las descargas de chunks de todo el proceso.
 //
 // Las lecturas en primer plano esperan un hueco libre (o a que se cancele su
 // contexto). La precarga es solo una optimización: nunca espera y siempre deja

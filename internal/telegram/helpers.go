@@ -22,7 +22,7 @@ import (
 const helperCaptionPrefix = "sgm1_"
 
 // ErrShortChunk indica que Telegram devolvió un chunk con una longitud distinta
-// de la esperada (SGM-017).
+// de la esperada.
 var ErrShortChunk = errors.New("chunk de tamaño inesperado")
 
 const helperStartPrefix = "sgmh1_"
@@ -151,7 +151,7 @@ func (c *Client) runHelper(ctx context.Context, onReady func() error) error {
 			if message == nil || message.Out || !fromUser(message, c.selfID) {
 				// Cualquiera puede escribir a un bot: solo se atienden los
 				// mensajes del Userbot y el resto se ignora sin registrar
-				// nada, para que no sirvan para inundar los logs (SGM-020).
+				// nada, para que no sirvan para inundar los logs.
 				continue
 			}
 			if c.onHelperIncoming != nil {
@@ -432,7 +432,7 @@ func (c *Client) fetchChunkAt(ctx context.Context, file *model.FileItem, partInd
 		switch value := res.(type) {
 		case *tg.UploadFile:
 			// Un bloque de longitud distinta a la esperada daría un vídeo
-			// truncado o corrupto (SGM-017): se reintenta una vez y, si
+			// truncado o corrupto: se reintenta una vez y, si
 			// persiste, es un error (otro bot o el Userbot pueden servirlo).
 			if want := file.ChunkLen(partIndex, chunkSize); len(value.Bytes) != want {
 				err := fmt.Errorf("%w: %d bytes, se esperaban %d", ErrShortChunk, len(value.Bytes), want)
@@ -597,7 +597,7 @@ func helperName(bot *Client) string {
 
 // isTransientChunkError indica si err es un error temporal del servidor de
 // Telegram al servir una parte concreta del fichero ("-503: Timeout", 500).
-// En las pruebas de estrés fallaba la misma parte en todos los bots durante
+// En pruebas de carga fallaba la misma parte en todos los bots durante
 // uno o dos minutos y después se descargaba con normalidad: no depende de
 // quién la pida.
 //
