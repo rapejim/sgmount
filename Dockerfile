@@ -46,7 +46,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go build -mod=readonly -trimpath -ldflags="-s -w" -o /bin/auth ./cmd/auth
 
 # --- Etapa 2: Imagen Final Ligera ---
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 # Usuario sin privilegios con el que corre sgmount. Por defecto
 # 99:100 (nobody:users de Unraid). Con docker compose, que compila la imagen,
