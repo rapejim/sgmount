@@ -15,7 +15,7 @@ import (
 	"github.com/hanwen/go-fuse/v2/fuse"
 )
 
-// Recuperación de montajes colgados (SGM-021).
+// Recuperación de montajes colgados.
 //
 // Si el proceso termina sin desmontar (caída, kill -9, OOM) o el desmontaje
 // falla porque Plex tiene ficheros abiertos, el montaje queda en el host como

@@ -17,7 +17,7 @@ func perm(t *testing.T, path string) os.FileMode {
 	return info.Mode().Perm()
 }
 
-// SGM-011: carpeta 0700, ficheros 0600, permisos antiguos corregidos y
+// Carpeta 0700, ficheros 0600, permisos antiguos corregidos y
 // temporales eliminados.
 func TestCachePermissions(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "cache")

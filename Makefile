@@ -2,12 +2,12 @@
 
 all: build
 
-# Versión fijada de govulncheck (SGM-005). Se ejecuta con el mismo toolchain que
+# Versión fijada de govulncheck. Se ejecuta con el mismo toolchain que
 # elige go.mod (directiva toolchain): un govulncheck compilado con un Go más
 # antiguo no puede analizar el módulo.
 GOVULNCHECK_VERSION := v1.10.0
 
-# Análisis estático y escaneo de secretos (SGM-022), con versiones fijadas.
+# Análisis estático y escaneo de secretos, con versiones fijadas.
 # Igual que govulncheck, se ejecutan con el toolchain de go.mod.
 STATICCHECK_VERSION := v0.8.2
 GOSEC_VERSION := v2.30.0
@@ -53,7 +53,7 @@ secrets:
 	GOTOOLCHAIN=$$(go env GOVERSION) go run github.com/zricethezav/gitleaks/v8@$(GITLEAKS_VERSION) git --no-banner --redact --config .gitleaks.toml .
 
 # Falla si go.mod/go.sum no están ordenados (go mod tidy cambiaría algo) o si
-# las dependencias descargadas no coinciden con go.sum (SGM-006). El Dockerfile
+# las dependencias descargadas no coinciden con go.sum. El Dockerfile
 # no ejecuta tidy: lo que se compila es exactamente lo revisado en el repo.
 tidy-check:
 	go mod tidy -diff

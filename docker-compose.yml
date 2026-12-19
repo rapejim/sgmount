@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   # ============================================================================
   # Servicio de Montaje FUSE de Telegram
@@ -8,7 +6,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      # Usuario sin privilegios con el que corre sgmount (SGM-007). Por
+      # Usuario sin privilegios con el que corre sgmount. Por
       # defecto 99:100; puedes usar el tuyo (p. ej. 1000:1000). Las carpetas
       # de montaje y caché y los ficheros de secrets del host deben
       # pertenecer a este UID:GID (chown).
@@ -19,7 +17,7 @@ services:
     restart: unless-stopped
     # .env solo con configuración no secreta. La sesión y los tokens van como
     # secrets (ficheros con permisos 0600), no como variables de entorno, para
-    # que no aparezcan en docker inspect ni en /proc (SGM-009).
+    # que no aparezcan en docker inspect ni en /proc.
     env_file:
       - .env
     environment:
@@ -29,7 +27,7 @@ services:
     secrets:
       - telegram_session
       # - telegram_bot_tokens
-    # Endurecimiento (SGM-007). El proceso no es root y no tiene capacidades;
+    # Endurecimiento. El proceso no es root y no tiene capacidades;
     # SYS_ADMIN solo lo aprovecha fusermount3 (setuid) para montar FUSE.
     # no-new-privileges no se usa: anularía el setuid de fusermount3 y el
     # montaje fallaría. apparmor:unconfined es necesario porque el perfil por
@@ -50,10 +48,14 @@ services:
     # margen por encima. sgmount ajusta GOMEMLIMIT al 80 % de este límite.
     mem_limit: 1536m
     volumes:
-      # Montaje del sistema de archivos con propagación rshared hacia el host
+      # Carpeta padre del montaje, con propagación rshared hacia el host. El
+      # montaje FUSE aparece en su subcarpeta media/ (MOUNT_PATH por defecto,
+      # /mnt/host/media). Así, si el contenedor muere sin desmontar, Docker
+      # puede volver a arrancarlo y sgmount limpia el montaje colgado. Debe
+      # ser una carpeta exclusiva de sgmount y pertenecer a 99:100.
       - type: bind
-        source: /mnt/media/telegram
-        target: /mnt/telegram
+        source: /mnt/media/sgmount
+        target: /mnt/host
         bind:
           propagation: rshared
       # Directorio de persistencia para caché de metadatos y chunks temporales
@@ -63,13 +65,19 @@ services:
   # Servidor Plex Media Server (consumidor del contenido montado)
   # ============================================================================
   plex:
-    image: lscr.io/linuxserver/plex:latest
+    # Versión fijada: actualízala a propósito, no con cada pull.
+    image: lscr.io/linuxserver/plex:1.43.6.11212-fa660d0cd-ls338
     container_name: plex
     restart: unless-stopped
-    network_mode: host
+    # Red bridge con solo el puerto de Plex publicado. Plex analiza
+    # con ffprobe ficheros que suben los miembros del grupo (entrada no
+    # confiable): mejor que no comparta la red del host. Si necesitas el
+    # descubrimiento en la red local (GDM/DLNA), usa network_mode: host.
+    ports:
+      - "32400:32400/tcp"
     environment:
       # Los mismos PUID/PGID que sgmount (.env): solo ellos pueden leer el
-      # montaje (SGM-008).
+      # montaje.
       - PUID=99
       - PGID=100
       - TZ=Europe/Madrid
@@ -77,9 +85,11 @@ services:
     volumes:
       - ./plex/config:/config
       # El volumen se monta como rslave para recibir las actualizaciones de FUSE
+      # Solo lectura: Plex nunca escribe en la biblioteca de Telegram.
       - type: bind
-        source: /mnt/media/telegram
+        source: /mnt/media/sgmount/media
         target: /media/telegram
+        read_only: true
         bind:
           propagation: rslave
     depends_on:

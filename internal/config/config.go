@@ -22,7 +22,7 @@ type Config struct {
 	DebugLogs   bool
 	FileUID     uint32
 	FileGID     uint32
-	// Permisos del montaje (SGM-008). Por defecto 0440/0550: solo leen el
+	// Permisos del montaje. Por defecto 0440/0550: solo leen el
 	// propietario (PUID) y el grupo (PGID).
 	FileMode uint32
 	DirMode  uint32
@@ -55,10 +55,10 @@ type Config struct {
 	ChunkSize      int // en bytes (normalmente 1024 * 1024 = 1MB)
 	PrefetchChunks int
 	// MaxDownloads es el máximo de descargas de chunks simultáneas de todo el
-	// proceso (SGM-016).
+	// proceso.
 	MaxDownloads int
 
-	// Topes de espera por FLOOD_WAIT (SGM-015). Ver LoadFromEnv.
+	// Topes de espera por FLOOD_WAIT. Ver LoadFromEnv.
 	ReadFloodWaitMax time.Duration
 	SyncFloodWaitMax time.Duration
 
@@ -67,12 +67,32 @@ type Config struct {
 	Warnings []string
 }
 
-// Variables con secretos (SGM-009). Cada una admite la variante <NOMBRE>_FILE
+// Variables con secretos. Cada una admite la variante <NOMBRE>_FILE
 // con la ruta a un fichero que contiene el valor (Docker secrets, Unraid).
 const (
 	EnvStringSession = "TELEGRAM_STRING_SESSION"
 	EnvBotTokens     = "TELEGRAM_BOT_TOKENS" // #nosec G101 -- nombre de la variable, no un secreto
 	fileSuffix       = "_FILE"
+)
+
+// Valores fijos, no configurables: probados en pruebas de carga, y menos
+// variables simplifican la configuración.
+const (
+	// ChunkSize es el tamaño de cada petición upload.getFile: 1 MB, el máximo
+	// que admite Telegram. Uno menor solo multiplica peticiones y FLOOD_WAIT.
+	ChunkSize = 1024 * 1024
+	// BotHelperMinChunks son los chunks de un fichero que descarga el Userbot
+	// antes de reenviarlo a un bot ayudante: las lecturas cortas (análisis de
+	// Plex) no reenvían nada.
+	BotHelperMinChunks = 16
+	// BotHelperScaleInterval es la espera mínima, por fichero, entre añadir un
+	// bot ayudante y el siguiente.
+	BotHelperScaleInterval = 15 * time.Second
+	// BotHelperErrorPause es cuánto se deja de usar un bot tras un fallo.
+	BotHelperErrorPause = 15 * time.Second
+	// BotHelperIdleTimeout es el tiempo sin uso tras el que se borran las
+	// copias de un fichero en los chats de los bots.
+	BotHelperIdleTimeout = 15 * time.Minute
 )
 
 // secretEnvVars son las variables que ScrubSecretEnv elimina del entorno.
@@ -86,18 +106,23 @@ const (
 	DefaultSyncFloodWaitMax = 15 * time.Minute
 )
 
+// DefaultCacheDir es la carpeta de caché por defecto.
+const DefaultCacheDir = "/cache"
+
 // LoadFromEnv lee y valida las variables de entorno, asignando valores por defecto seguros.
 func LoadFromEnv() (*Config, error) {
 	cfg := &Config{
-		MountPath:         getEnvOrDefault("MOUNT_PATH", "/mnt/telegram"),
-		CacheDir:          getEnvOrDefault("CACHE_DIR", "/cache"),
+		CacheDir:          getEnvOrDefault("CACHE_DIR", DefaultCacheDir),
 		APIHash:           strings.TrimSpace(os.Getenv("TELEGRAM_API_HASH")),
 		ExcludeTopicIDs:   make(map[int]bool),
 		ExcludeTopicNames: make(map[string]bool),
 		IncludeExtensions: make(map[string]bool),
 	}
 	// Un valor inválido o fuera de rango usa el valor por defecto y deja un
-	// aviso en el log, en lugar de sustituirse en silencio (SGM-013).
+	// aviso en el log, en lugar de sustituirse en silencio.
+	cfg.MountPath = ResolveMountPath()
+	cfg.warnIfDefaultPath("MOUNT_PATH", DefaultMountPath)
+	cfg.warnIfDefaultPath("CACHE_DIR", DefaultCacheDir)
 	cfg.CacheSizeMB = cfg.intEnv("CACHE_SIZE_MB", 1024, 64, 65536)
 	cfg.PrefetchChunks = cfg.intEnv("PREFETCH_CHUNKS", 16, 0, 64)
 	cfg.MaxDownloads = cfg.intEnv("MAX_CONCURRENT_DOWNLOADS", 8, 1, 64)
@@ -108,11 +133,13 @@ func LoadFromEnv() (*Config, error) {
 	if cfg.ContentType != "shows" && cfg.ContentType != "movies" {
 		cfg.addWarning(fmt.Sprintf("CONTENT_TYPE=%q no es válido (shows o movies); se usa shows", os.Getenv("CONTENT_TYPE")))
 		cfg.ContentType = "shows"
+	} else if cfg.ContentType == "shows" {
+		cfg.warnIfSet("CONTENT_TYPE")
 	}
-	cfg.BotHelperIdleTimeout = time.Duration(cfg.intEnv("BOT_HELPER_IDLE_TIMEOUT_MINUTES", 15, 1, 1440)) * time.Minute
-	cfg.BotHelperMinChunks = cfg.intEnv("BOT_HELPER_MIN_CHUNKS", 16, 0, 1024)
-	cfg.BotHelperScaleInterval = time.Duration(cfg.intEnv("BOT_HELPER_SCALE_INTERVAL_SECONDS", 15, 0, 600)) * time.Second
-	cfg.BotHelperErrorPause = time.Duration(cfg.intEnv("BOT_HELPER_ERROR_PAUSE_SECONDS", 15, 0, 600)) * time.Second
+	cfg.BotHelperIdleTimeout = BotHelperIdleTimeout
+	cfg.BotHelperMinChunks = BotHelperMinChunks
+	cfg.BotHelperScaleInterval = BotHelperScaleInterval
+	cfg.BotHelperErrorPause = BotHelperErrorPause
 	// Un tope de 0 es válido: la lectura falla en el acto ante cualquier FLOOD_WAIT.
 	cfg.ReadFloodWaitMax = time.Duration(cfg.intEnv("READ_FLOOD_WAIT_MAX_SECONDS", int(DefaultReadFloodWaitMax/time.Second), 0, 3600)) * time.Second
 	cfg.SyncFloodWaitMax = time.Duration(cfg.intEnv("SYNC_FLOOD_WAIT_MAX_SECONDS", int(DefaultSyncFloodWaitMax/time.Second), 0, 86400)) * time.Second
@@ -122,7 +149,7 @@ func LoadFromEnv() (*Config, error) {
 	}
 
 	// Secretos: la sesión da control total de la cuenta de Telegram y los
-	// tokens, de cada bot. Se prefieren desde fichero (SGM-009).
+	// tokens, de cada bot. Se prefieren desde fichero.
 	session, warning, err := loadSecret(EnvStringSession)
 	if err != nil {
 		return nil, err
@@ -171,15 +198,8 @@ func LoadFromEnv() (*Config, error) {
 	// 5. Intervalo de Polling
 	cfg.PollInterval = time.Duration(cfg.intEnv("POLL_INTERVAL_MINUTES", 30, 1, 1440)) * time.Minute
 
-	// 6. Tamaño de Chunks MTProto (por defecto 1024 KB = 1 MB)
-	// Telegram exige límites múltiplos de 4 KB, de hasta 1 MB y que dividan
-	// exactamente 1 MB: 4, 8, 16, …, 1024.
-	chunkKB := cfg.intEnv("CHUNK_SIZE_KB", 1024, 4, 1024)
-	if chunkKB%4 != 0 || 1024%chunkKB != 0 {
-		cfg.addWarning(fmt.Sprintf("CHUNK_SIZE_KB=%d no es válido (4, 8, 16, 32, 64, 128, 256, 512 o 1024); se usa 1024", chunkKB))
-		chunkKB = 1024
-	}
-	cfg.ChunkSize = chunkKB * 1024
+	// 6. Tamaño de chunk: el máximo que admite upload.getFile por petición.
+	cfg.ChunkSize = ChunkSize
 
 	// 7. Parsear EXCLUDE_TOPIC_IDS
 	if rawIDs := os.Getenv("EXCLUDE_TOPIC_IDS"); rawIDs != "" {
@@ -217,13 +237,16 @@ func LoadFromEnv() (*Config, error) {
 			cfg.IncludeExtensions[ext] = true
 		}
 	}
+	if len(cfg.IncludeExtensions) == 1 && cfg.IncludeExtensions[".mkv"] {
+		cfg.warnIfSet("INCLUDE_EXTENSIONS")
+	}
 
 	return cfg, nil
 }
 
 // HelperConfig devuelve la configuración de un bot ayudante: una copia con
 // solo su propio token y sin la sesión del Userbot, que los bots no usan y no
-// deben poder filtrar (SGM-009). Los mapas de filtros se comparten porque son
+// deben poder filtrar. Los mapas de filtros se comparten porque son
 // de solo lectura tras LoadFromEnv.
 func (c *Config) HelperConfig(token string) *Config {
 	helper := *c
@@ -245,7 +268,7 @@ func ScrubSecretEnv() {
 
 // loadModes lee FILE_MODE y DIR_MODE (octal). Sin definirlas, el montaje
 // solo es legible por PUID y PGID (0440/0550). Si PUID y PGID son 0 (sin
-// configurar), se mantiene la lectura para todos (0444/0555), como antes,
+// configurar), se mantiene la lectura para todos (0444/0555)
 // para no dejar a Plex sin acceso, y se avisa.
 func (c *Config) loadModes() error {
 	defFile, defDir := uint32(0440), uint32(0550)
@@ -261,6 +284,17 @@ func (c *Config) loadModes() error {
 	}
 	if c.DirMode, err = parseMode("DIR_MODE", defDir); err != nil {
 		return err
+	}
+	// El valor por defecto depende de PUID y PGID: 0444/0555 si son 0.
+	natFile, natDir := uint32(0440), uint32(0550)
+	if c.FileUID == 0 && c.FileGID == 0 {
+		natFile, natDir = 0444, 0555
+	}
+	if c.FileMode == natFile {
+		c.warnIfSet("FILE_MODE")
+	}
+	if c.DirMode == natDir {
+		c.warnIfSet("DIR_MODE")
 	}
 	return nil
 }
@@ -278,6 +312,23 @@ func parseMode(name string, fallback uint32) (uint32, error) {
 		return 0, fmt.Errorf("%s=%q no es un permiso octal válido (p. ej. 0440)", name, val)
 	}
 	return uint32(mode), nil
+}
+
+// warnIfSet avisa de que la variable key está definida con su valor por
+// defecto: sobra, o el usuario quería poner otro valor y se equivocó.
+func (c *Config) warnIfSet(key string) {
+	val := strings.TrimSpace(os.Getenv(key))
+	if val == "" {
+		return
+	}
+	c.addWarning(fmt.Sprintf("%s=%q es el valor por defecto: no hace falta definirla (revísala si querías otro valor)", key, val))
+}
+
+// warnIfDefaultPath avisa si la ruta de key, ya normalizada, es la de por defecto.
+func (c *Config) warnIfDefaultPath(key, def string) {
+	if val := strings.TrimSpace(os.Getenv(key)); val != "" && filepath.Clean(val) == def {
+		c.warnIfSet(key)
+	}
 }
 
 func (c *Config) addWarning(warning string) {
@@ -305,7 +356,7 @@ func loadSecret(name string) (value, warning string, err error) {
 	if err != nil {
 		// El error de os incluye la ruta, nunca el contenido.
 		if errors.Is(err, fs.ErrPermission) {
-			// El contenedor no corre como root (SGM-007): el fichero (0600)
+			// El contenedor no corre como root: el fichero (0600)
 			// debe pertenecer al UID/GID del proceso.
 			uid, gid := os.Getuid(), os.Getgid()
 			return "", "", fmt.Errorf("no se pudo leer %s: %w (el proceso corre como uid=%d gid=%d; en el host, ejecuta: chown %d:%d sobre el fichero y mantén permisos 0600)", fileVar, err, uid, gid, uid, gid)
@@ -377,6 +428,9 @@ func (c *Config) intEnv(key string, fallback, min, max int) int {
 		c.addWarning(fmt.Sprintf("%s=%q no es válido (entero entre %d y %d); se usa %d", key, val, min, max, fallback))
 		return fallback
 	}
+	if i == fallback {
+		c.warnIfSet(key)
+	}
 	return i
 }
 
@@ -390,6 +444,9 @@ func (c *Config) boolEnv(key string, fallback bool) bool {
 		c.addWarning(fmt.Sprintf("%s=%q no es válido (true o false); se usa %t", key, val, fallback))
 		return fallback
 	}
+	if parsed == fallback {
+		c.warnIfSet(key)
+	}
 	return parsed
 }
 
@@ -402,6 +459,9 @@ func (c *Config) uint32Env(key string) uint32 {
 	if err != nil {
 		c.addWarning(fmt.Sprintf("%s=%q no es un ID numérico válido; se usa 0", key, val))
 		return 0
+	}
+	if i == 0 {
+		c.warnIfSet(key)
 	}
 	return uint32(i)
 }

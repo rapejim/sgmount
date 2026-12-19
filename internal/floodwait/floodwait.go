@@ -1,5 +1,5 @@
 // Package floodwait reúne lo necesario para acotar las esperas por FLOOD_WAIT
-// de Telegram (SGM-015):
+// de Telegram:
 //
 //   - Error y ErrExceeded: el error que devuelve una petición cuando la espera
 //     que pide Telegram no cabe en el tope disponible.
@@ -88,6 +88,14 @@ func RetryableBy(ctx context.Context, err error) bool {
 
 type noWaitKey struct{}
 type startKey struct{}
+type maxWaitKey struct{}
+
+// WithMaxWait marca ctx para que las peticiones hechas con él esperen solo los
+// FLOOD_WAIT de menos de d: con uno de d o más fallan en el acto con un *Error
+// (sin Skipped), para que quien llama pueda pedir el dato por otra vía.
+func WithMaxWait(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, maxWaitKey{}, d)
+}
 
 // WithoutWait marca ctx para que las peticiones hechas con él no esperen
 // ningún FLOOD_WAIT y fallen en el acto con un *Error con Skipped = true.
@@ -159,6 +167,8 @@ func (g *Gate) Remaining() time.Duration {
 // activo devuelve nil sin esperar. Si lo hay:
 //
 //   - con ctx marcado WithoutWait, devuelve un *Error con Skipped = true;
+//   - con ctx marcado WithMaxWait y una espera pendiente de ese valor o más,
+//     devuelve un *Error sin esperar;
 //   - si la espera pendiente supera deadline, devuelve un *Error sin esperar
 //     (no tiene sentido dormir para fallar después);
 //   - si no, espera lo pendiente (cancelable con ctx) y vuelve a comprobar.
@@ -170,6 +180,9 @@ func (g *Gate) Admit(ctx context.Context, deadline time.Time) error {
 		}
 		if !WaitAllowed(ctx) {
 			return &Error{Wait: remaining, Skipped: true}
+		}
+		if limit, ok := ctx.Value(maxWaitKey{}).(time.Duration); ok && remaining >= limit {
+			return &Error{Wait: remaining, Budget: limit}
 		}
 		now := g.clock()
 		if now.Add(remaining).After(deadline) {

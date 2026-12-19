@@ -3,6 +3,8 @@ package stream
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"log/slog"
 	"strings"
 	"sync"
@@ -67,5 +69,34 @@ func TestStuckReadIsLogged(t *testing.T) {
 	<-done
 	if !strings.Contains(logs.String(), "cancelada") {
 		t.Fatalf("no se registró la lectura cancelada; logs: %s", logs.String())
+	}
+}
+
+// Una lectura lenta del último chunk termina con io.EOF, pero los datos
+// llegaron bien: no se avisa como error, sino como lectura lenta.
+func TestSlowReadAtEOFIsNotAnError(t *testing.T) {
+	prev := slowReadThreshold
+	slowReadThreshold = 50 * time.Millisecond
+	t.Cleanup(func() { slowReadThreshold = prev })
+	logs := &syncBuffer{}
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	file := &model.FileItem{ID: 8, FileName: "final.mkv", FileSize: 4000}
+	fetcher := func(ctx context.Context, f *model.FileItem, part, chunkSize int) ([]byte, error) {
+		time.Sleep(100 * time.Millisecond)
+		return make([]byte, f.ChunkLen(part, chunkSize)), nil
+	}
+	reader := NewFileReader(file, 1024, 0, cache.NewMemoryChunkCache(1), fetcher)
+	n, err := reader.ReadAtContext(context.Background(), make([]byte, 200), 3900)
+	if n != 100 || !errors.Is(err, io.EOF) {
+		t.Fatalf("lectura = %d, %v; quiero 100, io.EOF", n, err)
+	}
+	if strings.Contains(logs.String(), "cancelada") {
+		t.Fatalf("EOF no debe avisarse como error; logs: %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "Telegram tardó") {
+		t.Fatalf("falta el aviso de lectura lenta; logs: %s", logs.String())
 	}
 }

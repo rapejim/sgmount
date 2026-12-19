@@ -1,5 +1,5 @@
 // Package runtimeenv agrupa comprobaciones del entorno de ejecución del
-// contenedor (SGM-007): permisos de las carpetas que sgmount necesita escribir
+// contenedor: permisos de las carpetas que sgmount necesita escribir
 // y ajuste del límite de memoria de Go al límite del contenedor.
 package runtimeenv
 
@@ -18,7 +18,7 @@ import (
 const wOK = 0x2
 
 // PermissionHint devuelve el texto que explica cómo dar acceso a path al
-// usuario con el que corre el proceso. El contenedor no es root (SGM-007), así
+// usuario con el que corre el proceso. El contenedor no es root, así
 // que las carpetas y ficheros del host deben pertenecer a su UID/GID.
 func PermissionHint(path string) string {
 	uid, gid := os.Getuid(), os.Getgid()

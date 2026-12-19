@@ -72,7 +72,7 @@ type Client struct {
 	helperCancel      context.CancelFunc
 	onHelperIncoming  func(helperIncoming)
 	// selfID es el ID de usuario del Userbot. En un bot ayudante es el único
-	// remitente cuyos mensajes se aceptan (SGM-020).
+	// remitente cuyos mensajes se aceptan.
 	selfID       int64
 	userReadMu   sync.Mutex
 	userReads    map[int64]time.Time
@@ -80,7 +80,7 @@ type Client struct {
 	chunkFlights map[chunkRequestKey]*chunkFlight
 
 	// floodGate recuerda el FLOOD_WAIT activo de upload.getFile en esta cuenta
-	// para rechazar en el acto las descargas que no puedan esperarlo (SGM-015).
+	// para rechazar en el acto las descargas que no puedan esperarlo.
 	floodGate floodwait.Gate
 
 	// ready publica a los lectores concurrentes (FUSE) que rawAPI, peer, channel,
@@ -1004,7 +1004,7 @@ func (c *Client) FetchChunk(ctx context.Context, file *model.FileItem, partIndex
 
 // noteUserRead registra en INFO, una vez por fichero, que el Userbot empieza a
 // descargarlo. Vuelve a registrarse si el fichero lleva más de
-// BOT_HELPER_IDLE_TIMEOUT_MINUTES sin descargas (como las copias de los
+// config.BotHelperIdleTimeout sin descargas (como las copias de los
 // ayudantes, que se borran tras ese tiempo).
 func (c *Client) noteUserRead(file *model.FileItem) {
 	idle := c.cfg.BotHelperIdleTimeout

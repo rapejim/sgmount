@@ -14,7 +14,7 @@ func setRequiredEnv(t *testing.T) {
 	t.Setenv("TELEGRAM_API_ID", "12345")
 	t.Setenv("TELEGRAM_API_HASH", "abcdef0123456789")
 	t.Setenv("TELEGRAM_CHAT_ID", "-1001234567890")
-	// Con PUID/PGID definidos no hay aviso de permisos del montaje (SGM-008),
+	// Con PUID/PGID definidos no hay aviso de permisos del montaje,
 	// así que los tests de secretos cuentan solo sus propios avisos.
 	t.Setenv("PUID", "99")
 	t.Setenv("PGID", "100")
@@ -41,7 +41,7 @@ func assertNoSecretIn(t *testing.T, text string, secrets ...string) {
 	}
 }
 
-// SGM-009: se puede arrancar sin que la sesión ni los tokens estén en
+// Se puede arrancar sin que la sesión ni los tokens estén en
 // variables de entorno.
 func TestSecretsFromFiles(t *testing.T) {
 	setRequiredEnv(t)

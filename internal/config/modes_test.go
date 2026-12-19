@@ -14,7 +14,7 @@ func baseEnv(t *testing.T) {
 	t.Setenv("TELEGRAM_STRING_SESSION", "c2Vzc2lvbg==")
 }
 
-// SGM-008: permisos del montaje.
+// Permisos del montaje.
 func TestModes(t *testing.T) {
 	cases := []struct {
 		name             string

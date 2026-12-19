@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// La sesión de usuario da control total de la cuenta de Telegram (SGM-009):
+// La sesión de usuario da control total de la cuenta de Telegram:
 // por defecto se guarda en un fichero 0600 y nunca se imprime, salvo con
 // -print en una terminal interactiva.
 
