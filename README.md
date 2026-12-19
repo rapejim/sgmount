@@ -124,11 +124,7 @@ services:
     volumes:
       # Carpeta padre exclusiva, con propagación rshared obligatoria para
       # FUSE. El montaje aparece en /mnt/media/sgmount/media.
-      - type: bind
-        source: /mnt/media/sgmount
-        target: /mnt/host
-        bind:
-          propagation: rshared
+      - /mnt/media/sgmount:/mnt/host:rshared
       - ./cache:/cache
 
   plex:
@@ -145,12 +141,7 @@ services:
     volumes:
       - ./plex/config:/config
       # Recibe el montaje FUSE del host con propagación rslave, en solo lectura
-      - type: bind
-        source: /mnt/media/sgmount/media
-        target: /media/telegram
-        read_only: true
-        bind:
-          propagation: rslave
+      - /mnt/media/sgmount/media:/media/telegram:ro,rslave
     depends_on:
       - sgmount
 
