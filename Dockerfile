@@ -83,13 +83,8 @@ RUN mkdir -p /mnt/host/media /cache && \
 COPY --from=builder /bin/sgmount /usr/local/bin/sgmount
 COPY --from=builder /bin/auth /usr/local/bin/auth
 
-# Variables de entorno por defecto (MOUNT_PATH es /mnt/host/media en el código).
-ENV CACHE_DIR=/cache \
-    CACHE_SIZE_MB=1024 \
-    PUID=0 \
-    PGID=0 \
-    POLL_INTERVAL_MINUTES=30 \
-    PREFETCH_CHUNKS=16
+# Sin ENV de configuración: los valores por defecto están en el código. Una
+# variable definida aquí haría que sgmount avisara de que sobra en cada arranque.
 
 # Sano si MOUNT_PATH es un montaje de sgmount y responde. Si el
 # proceso se cuelga, el stat no vuelve y Docker lo marca unhealthy.
