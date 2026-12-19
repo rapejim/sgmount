@@ -198,22 +198,14 @@ Para compartir un sistema de archivos FUSE entre múltiples contenedores Docker 
    El volumen montado por FUSE debe propagarse hacia el host del sistema. Esto se define con:
    ```yaml
    volumes:
-     - type: bind
-       source: /mnt/media/sgmount        # carpeta padre exclusiva; el montaje aparece en media/
-       target: /mnt/host                 # MOUNT_PATH por defecto: /mnt/host/media
-       bind:
-         propagation: rshared
+     # carpeta padre exclusiva; el montaje aparece en media/ (MOUNT_PATH por defecto: /mnt/host/media)
+     - /mnt/media/sgmount:/mnt/host:rshared
    ```
 3. **Propagación `rslave` en `plex`:**
    El contenedor consumidor (Plex) debe recibir los montajes y desmontajes del host:
    ```yaml
    volumes:
-     - type: bind
-       source: /mnt/media/sgmount/media
-       target: /media/telegram
-       read_only: true
-       bind:
-         propagation: rslave
+     - /mnt/media/sgmount/media:/media/telegram:ro,rslave   # solo lectura
    ```
 
 ### 6.1. Versión de Go y vulnerabilidades

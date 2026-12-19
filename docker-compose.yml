@@ -53,11 +53,7 @@ services:
       # /mnt/host/media). Así, si el contenedor muere sin desmontar, Docker
       # puede volver a arrancarlo y sgmount limpia el montaje colgado. Debe
       # ser una carpeta exclusiva de sgmount y pertenecer a 99:100.
-      - type: bind
-        source: /mnt/media/sgmount
-        target: /mnt/host
-        bind:
-          propagation: rshared
+      - /mnt/media/sgmount:/mnt/host:rshared
       # Directorio de persistencia para caché de metadatos y chunks temporales
       - ./cache:/cache
 
@@ -86,12 +82,7 @@ services:
       - ./plex/config:/config
       # El volumen se monta como rslave para recibir las actualizaciones de FUSE
       # Solo lectura: Plex nunca escribe en la biblioteca de Telegram.
-      - type: bind
-        source: /mnt/media/sgmount/media
-        target: /media/telegram
-        read_only: true
-        bind:
-          propagation: rslave
+      - /mnt/media/sgmount/media:/media/telegram:ro,rslave
     depends_on:
       - sgmount
 
