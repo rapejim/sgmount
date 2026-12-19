@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// SGM-017: un chunk corto se reintenta una vez y, si persiste, es un error.
+// Un chunk corto se reintenta una vez y, si persiste, es un error.
 func TestFetchChunkRejectsShortChunk(t *testing.T) {
 	full := bytes.Repeat([]byte("x"), 1024)
 	cases := []struct {

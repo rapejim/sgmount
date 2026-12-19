@@ -1,6 +1,6 @@
 // Package fsname convierte nombres elegidos por terceros (títulos de temas y
 // nombres de fichero de Telegram) en nombres de entrada de directorio válidos y
-// únicos para el montaje FUSE (SGM-012).
+// únicos para el montaje FUSE.
 //
 // Quien sube contenido al grupo controla DocumentAttributeFilename.FileName y
 // ForumTopic.Title. Publicarlos tal cual rompe el listado: un nombre con "/",

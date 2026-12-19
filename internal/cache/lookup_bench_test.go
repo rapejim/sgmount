@@ -7,7 +7,7 @@ import (
 	"github.com/rapejim/sgmount/internal/model"
 )
 
-// Benchmarks de SGM-018: con 100 000 archivos, una búsqueda por nombre debe
+// Benchmarks: con 100 000 archivos, una búsqueda por nombre debe
 // costar lo mismo que con 1 000 (búsqueda en mapa, no recorrido lineal).
 
 func benchFiles(n, topicID int) []*model.FileItem {

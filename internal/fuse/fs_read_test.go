@@ -15,7 +15,7 @@ import (
 
 // Montaje y lectura reales a través del kernel: el contenido leído por FUSE
 // (secuencial, con saltos y a caballo entre chunks) coincide con el que sirve
-// el fetcher. Cubre el camino Open/Read de go-fuse tras actualizarlo (SGM-005).
+// el fetcher. Cubre el camino Open/Read de go-fuse tras actualizarlo.
 func TestMountReadsFileContent(t *testing.T) {
 	const chunkSize = 4096
 	const size = 3*chunkSize + 123 // último chunk parcial

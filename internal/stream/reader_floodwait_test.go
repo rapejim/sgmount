@@ -29,7 +29,7 @@ func TestPrefetchContextForbidsFloodWaitWaits(t *testing.T) {
 			return make([]byte, size), nil
 		}, func() int { return workers })
 
-		// Lectura secuencial de 3 chunks: dispara la precarga (SGM-016).
+		// Lectura secuencial de 3 chunks: dispara la precarga.
 		if _, err := reader.ReadAtContext(context.Background(), make([]byte, 64*3), 0); err != nil {
 			t.Fatalf("workers=%d: ReadAtContext() error = %v", workers, err)
 		}

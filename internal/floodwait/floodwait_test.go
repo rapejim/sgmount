@@ -159,3 +159,23 @@ func TestDeferIsSkipped(t *testing.T) {
 		t.Fatal("Defer(nil) debe ser nil")
 	}
 }
+
+// Con WithMaxWait se esperan los FLOOD_WAIT cortos y se rechazan en el acto
+// los de ese valor o más, aunque quepan en el tope.
+func TestGateAdmitMaxWait(t *testing.T) {
+	gate := &Gate{}
+	gate.Note(30 * time.Millisecond)
+	ctx := WithMaxWait(context.Background(), 10*time.Second)
+	if err := gate.Admit(ctx, time.Now().Add(time.Minute)); err != nil {
+		t.Fatalf("Admit() con espera corta = %v, se esperaba nil", err)
+	}
+	gate.Note(12 * time.Second)
+	started := time.Now()
+	err := gate.Admit(ctx, time.Now().Add(time.Minute))
+	if !errors.Is(err, ErrExceeded) || IsSkipped(err) {
+		t.Fatalf("Admit() con espera larga = %v, se esperaba ErrExceeded sin Skipped", err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("Admit() tardó %s: debe rechazar sin dormir", elapsed)
+	}
+}

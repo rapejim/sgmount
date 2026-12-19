@@ -6,7 +6,7 @@ import (
 	"github.com/gotd/td/tg"
 )
 
-// SGM-020: un bot ayudante solo atiende los mensajes del Userbot.
+// Un bot ayudante solo atiende los mensajes del Userbot.
 func TestFromUser(t *testing.T) {
 	const userbot, stranger = 1001, 2002
 	private := func(peer int64) *tg.Message { return &tg.Message{PeerID: &tg.PeerUser{UserID: peer}} }

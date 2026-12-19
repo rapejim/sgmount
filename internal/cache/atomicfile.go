@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 )
 
-// Ficheros de caché (SGM-011). metadata.json y search_progress.json contienen
+// Ficheros de caché. metadata.json y search_progress.json contienen
 // access_hash, file_reference e IDs de mensaje del grupo: solo debe leerlos el
 // usuario del proceso. Se escriben de forma atómica y duradera para que un corte
 // de luz no deje un fichero vacío o truncado.
@@ -33,8 +33,7 @@ func prepareCacheDir(dir string) {
 	tightenMode(dir, cacheDirMode)
 	for _, name := range []string{metadataFileName, searchCheckpointName} {
 		tightenMode(filepath.Join(dir, name), cacheFileMode)
-		// Temporales de versiones anteriores (0644) o de una escritura
-		// interrumpida.
+		// Temporales de una escritura interrumpida.
 		_ = os.Remove(filepath.Join(dir, name+".tmp"))
 		if stale, err := filepath.Glob(filepath.Join(dir, name+".*.tmp")); err == nil {
 			for _, path := range stale {

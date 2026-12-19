@@ -29,7 +29,7 @@ func (t *TerminalAuth) Phone(ctx context.Context) (string, error) {
 	return strings.TrimSpace(phone), nil
 }
 
-// Password pide la contraseña 2FA sin mostrarla en pantalla (SGM-010). Si
+// Password pide la contraseña 2FA sin mostrarla en pantalla. Si
 // stdin no es una terminal (pipe, contenedor sin -t), la lee como una línea.
 func (t *TerminalAuth) Password(ctx context.Context) (string, error) {
 	fmt.Print("Introduzca su contraseña de verificación en dos pasos (2FA, no se mostrará): ")

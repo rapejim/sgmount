@@ -6,14 +6,14 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
+	"github.com/rapejim/sgmount/internal/config"
 	fusefs "github.com/rapejim/sgmount/internal/fuse"
 )
 
-// Supervisión del montaje (SGM-021).
+// Supervisión del montaje.
 //
 // Si sgmount cae (pánico, OOM, kill -9) sin desmontar, el montaje queda
 // colgado en el host y Docker ya no puede arrancar el contenedor: comprueba la
@@ -69,10 +69,7 @@ func superviseIfInit() (code int, supervised bool) {
 	signal.Stop(sigs)
 
 	code = exitCode(waitErr)
-	mountPath := os.Getenv("MOUNT_PATH")
-	if strings.TrimSpace(mountPath) == "" {
-		mountPath = "/mnt/telegram"
-	}
+	mountPath := config.ResolveMountPath()
 	if fusefs.IsMounted(mountPath) {
 		logger.Warn("El proceso terminó sin desmontar FUSE; se desmonta para que el contenedor pueda reiniciarse",
 			"mount_path", mountPath, "exit_code", code)

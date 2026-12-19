@@ -9,7 +9,7 @@ import (
 	"github.com/rapejim/sgmount/internal/model"
 )
 
-// SGM-017: un chunk corto a mitad de fichero da error (EIO en FUSE) en lugar
+// Un chunk corto a mitad de fichero da error (EIO en FUSE) en lugar
 // de una lectura parcial, y no se guarda en caché.
 func TestShortChunkIsErrorAndNotCached(t *testing.T) {
 	file := &model.FileItem{ID: 7, FileName: "corto.mkv", FileSize: 3000}
