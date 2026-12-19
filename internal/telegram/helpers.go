@@ -516,6 +516,10 @@ func (c *Client) downloaderName() string {
 //     (como mucho un reenvío urgente por fichero cada
 //     config.BotHelperScaleInterval). El Userbot es el último recurso, y
 //     si está en FLOOD_WAIT no se le asigna un chunk que pueda descargar un bot.
+//   - Un FLOOD_WAIT del Userbot de userFloodRedirectWait o más no se espera:
+//     el chunk lo descarga un bot con copia o se reenvía el fichero a uno,
+//     aunque no se haya llegado a config.BotHelperMinChunks. Los más cortos
+//     los espera el Userbot.
 //
 // Los reenvíos corren en segundo plano, de uno en uno por fichero.
 func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem, partIndex, chunkSize int) ([]byte, error) {
@@ -529,6 +533,10 @@ func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem,
 	deadline := c.readFloodDeadline(ctx)
 	var botErr error
 	retries := 0
+	// Una lectura no espera un FLOOD_WAIT largo del Userbot: pide el chunk a
+	// un bot ayudante (ver userFloodHelper). Si ningún bot puede ayudar, el
+	// Userbot espera como siempre, dentro del tope de la lectura.
+	redirect := floodwait.WaitAllowed(ctx) && len(c.helperBots) > 0
 	for {
 		var data []byte
 		var fetchErr error
@@ -536,7 +544,11 @@ func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem,
 			data, fetchErr = bot.fetchChunkAt(ctx, file, partIndex, chunkSize, loc)
 		} else {
 			c.noteUserRead(file)
-			data, fetchErr = c.fetchChunkWithUser(ctx, file, partIndex, chunkSize)
+			userCtx := ctx
+			if redirect {
+				userCtx = floodwait.WithMaxWait(ctx, userFloodRedirectWait)
+			}
+			data, fetchErr = c.fetchChunkWithUser(userCtx, file, partIndex, chunkSize)
 		}
 		if fetchErr == nil {
 			return data, nil
@@ -577,6 +589,26 @@ func (c *Client) fetchChunkWithHelper(ctx context.Context, file *model.FileItem,
 			// libera siempre el último bot reservado.
 			bot, loc = c.retryHelper(file, state, failed, true)
 			slog.Warn("Falló un bot al descargar un chunk; se pausa y lo descarga otro", "bot", failed.botUsername, "pausa", c.cfg.BotHelperErrorPause, "siguiente", helperName(bot), "file", file.FileName, "part", partIndex, "err", fetchErr)
+		case failed == nil && redirect && errors.Is(fetchErr, floodwait.ErrExceeded):
+			next, nextLoc, pending := c.userFloodHelper(file, state)
+			if next != nil {
+				bot, loc = next, nextLoc
+				slog.Info("Userbot en FLOOD_WAIT; el chunk lo descarga un bot ayudante", "bot", next.botUsername, "espera_userbot", c.floodGate.Remaining().Round(time.Second), "file", file.FileName, "part", partIndex)
+				continue
+			}
+			if !pending {
+				// Ningún bot puede ayudar: el Userbot espera dentro del tope.
+				redirect = false
+				continue
+			}
+			// Llega una copia: se espera a ella o a que el FLOOD_WAIT del
+			// Userbot baje de userFloodRedirectWait, lo que ocurra antes.
+			if time.Now().Add(userFloodPoll).After(deadline) {
+				return nil, fetchErr
+			}
+			if sleepErr := floodwait.Sleep(ctx, userFloodPoll); sleepErr != nil {
+				return nil, sleepErr
+			}
 		default:
 			// Falló el Userbot con un error que no es temporal.
 			if botErr != nil {
@@ -742,11 +774,7 @@ func (c *Client) chooseHelper(file *model.FileItem, state *helperFileState, urge
 			if urgentScale {
 				state.lastUrgentAt = now
 			}
-			state.tried[bot] = struct{}{}
-			state.forwarding = true
-			state.forwardingTo = bot
-			c.helperForwardWG.Add(1)
-			go c.forwardToHelper(file, state, bot)
+			c.startForwardLocked(file, state, bot)
 		}
 	}
 	if best == nil {
@@ -759,6 +787,60 @@ func (c *Client) chooseHelper(file *model.FileItem, state *helperFileState, urge
 	}
 	state.busy[best]++
 	return best, state.locations[best]
+}
+
+// startForwardLocked lanza, con helperMu tomado, el reenvío de file a bot en
+// segundo plano.
+func (c *Client) startForwardLocked(file *model.FileItem, state *helperFileState, bot *Client) {
+	state.tried[bot] = struct{}{}
+	state.forwarding = true
+	state.forwardingTo = bot
+	c.helperForwardWG.Add(1)
+	go c.forwardToHelper(file, state, bot)
+}
+
+// userFloodRedirectWait es el FLOOD_WAIT del Userbot a partir del cual una
+// lectura no lo espera y pide el chunk a un bot ayudante. Los más cortos se
+// esperan: en las pruebas de carga pedían entre 10 y 14 s, y reenviar el
+// fichero por una espera de pocos segundos no compensa.
+var userFloodRedirectWait = 10 * time.Second
+
+// userFloodPoll es cada cuánto vuelve a comprobar una lectura, mientras el
+// Userbot está en FLOOD_WAIT, si ya llegó la copia de un bot.
+var userFloodPoll = 250 * time.Millisecond
+
+// userFloodHelper elige un bot para el chunk que el Userbot no puede descargar
+// por un FLOOD_WAIT largo, aunque aún no se hayan descargado
+// config.BotHelperMinChunks chunks del fichero. Devuelve el bot con copia
+// disponible menos ocupado (reservado) o, si no hay, lanza un reenvío (como
+// mucho uno urgente por fichero cada config.BotHelperScaleInterval una vez
+// que hay copias) y devuelve nil. pending indica si hay un reenvío en curso
+// por el que merece la pena esperar.
+func (c *Client) userFloodHelper(file *model.FileItem, state *helperFileState) (bot *Client, loc *helperLocation, pending bool) {
+	c.helperMu.Lock()
+	defer c.helperMu.Unlock()
+	now := time.Now()
+	for _, candidate := range c.helperBots {
+		if _, ok := state.locations[candidate]; ok && candidate.helperAvailable(now) && (bot == nil || state.busy[candidate] < state.busy[bot]) {
+			bot = candidate
+		}
+	}
+	if bot != nil {
+		state.busy[bot]++
+		return bot, state.locations[bot], false
+	}
+	if !state.forwarding {
+		interval := c.cfg.BotHelperScaleInterval
+		if len(state.locations) == 0 || state.lastUrgentAt.IsZero() || now.Sub(state.lastUrgentAt) >= interval {
+			if next := c.nextHelperFor(state, now); next != nil {
+				if len(state.locations) > 0 {
+					state.lastUrgentAt = now
+				}
+				c.startForwardLocked(file, state, next)
+			}
+		}
+	}
+	return nil, nil, state.forwarding
 }
 
 // nextHelperFor elige, con helperMu tomado, el bot al que reenviar state: de

@@ -339,6 +339,7 @@ Los títulos de los temas y los nombres de los ficheros se publican **saneados**
 
 - **Los ficheros nunca desaparecen.** El listado de carpetas y los atributos (nombre, tamaño, fecha) se sirven desde la caché de metadatos de `sgmount`, sin consultar a Telegram. Un `FLOOD_WAIT` no hace que Plex retire elementos de la biblioteca.
 - **Las lecturas esperan como mucho `READ_FLOOD_WAIT_MAX_SECONDS`** (60 s por defecto). Si Telegram pide esperar más, la lectura falla con un error de E/S (`EIO`), y en los logs de `sgmount` aparece el aviso *"Lectura FUSE fallida por FLOOD_WAIT de Telegram"*. Mientras dura el límite, las lecturas nuevas fallan en el acto en lugar de acumularse bloqueadas.
+- **Con bots ayudantes**, si el Userbot recibe un `FLOOD_WAIT` de 10 s o más, la lectura no lo espera: el chunk lo descarga un bot (si ninguno tiene aún el fichero, se le reenvía en ese momento). Los `FLOOD_WAIT` más cortos los espera el Userbot.
 - **Efecto en Plex:** un elemento escaneado durante el límite puede quedar sin analizar (sin duración, códecs ni miniaturas), o una reproducción puede mostrar un error puntual. Se corrige cuando el límite expira: en el elemento, usa *"Analizar"* (o vuelve a escanear la biblioteca).
 
 ---

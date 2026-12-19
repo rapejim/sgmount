@@ -194,7 +194,9 @@ func (r *FileReader) ReadAtAccess(ctx context.Context, p []byte, offset int64, a
 		if duration >= slowReadThreshold {
 			if errors.Is(readErr, floodwait.ErrExceeded) {
 				// FUSE ya lo registra en WARN al responder EIO.
-			} else if readErr != nil {
+			} else if readErr != nil && !errors.Is(readErr, io.EOF) {
+				// io.EOF solo indica que la lectura llegó al final del fichero
+				// (último chunk): los datos llegaron bien.
 				slog.Warn("Lectura lenta terminada con error o cancelada", "file", r.file.FileName, "offset", offset, "chunk", currentChunk.Load(), "duration", duration.Round(time.Millisecond), "err", readErr)
 			} else {
 				slog.Warn("Lectura lenta: Telegram tardó en servir los datos", "file", r.file.FileName, "offset", offset, "duration", duration.Round(time.Millisecond))

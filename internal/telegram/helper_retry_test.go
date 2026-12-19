@@ -249,3 +249,58 @@ func waitQueued(t *testing.T, slot *helperSlot, n int) {
 	}
 	t.Fatalf("no llegaron %d esperas al turno", n)
 }
+
+// Con un FLOOD_WAIT largo del Userbot (10 s o más), una lectura no lo espera:
+// se reenvía el fichero a un bot, aunque no se haya llegado al mínimo de
+// chunks, y el chunk lo descarga ese bot.
+func TestUserbotLongFloodWaitForwardsToHelper(t *testing.T) {
+	api := newFakeHelperAPI()
+	client, bots, sends := newMultiBotClient(api, 2, 16)
+	client.cfg.ReadFloodWaitMax = time.Minute
+	client.cfg.BotHelperScaleInterval = time.Hour
+	defer stopHelperTimers(client)
+	invoker := &fakeUploadInvoker{respond: func(context.Context, int) ([]byte, error) { return make([]byte, 1024), nil }}
+	botsWithInvoker(bots, invoker)
+	client.floodGate.Note(12 * time.Second)
+
+	ctx := floodwait.WithStart(context.Background(), time.Now())
+	started := time.Now()
+	data, err := client.fetchChunkWithHelper(ctx, helperTestFile, 0, 1024)
+	if err != nil || len(data) != 1024 {
+		t.Fatalf("fetchChunkWithHelper() = %d bytes, %v; se esperaba el chunk", len(data), err)
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("la lectura tardó %s: no debe esperar el FLOOD_WAIT del Userbot", elapsed)
+	}
+	client.helperForwardWG.Wait()
+	if n := sends(); n != 1 {
+		t.Fatalf("reenvíos = %d, se esperaba 1", n)
+	}
+	if invoker.calls.Load() != 1 {
+		t.Fatalf("descargas del bot = %d, se esperaba 1", invoker.calls.Load())
+	}
+}
+
+// Un FLOOD_WAIT corto del Userbot (menos de 10 s) se espera sin reenviar.
+func TestUserbotShortFloodWaitWaits(t *testing.T) {
+	api := newFakeHelperAPI()
+	client, _, sends := newMultiBotClient(api, 2, 16)
+	client.cfg.ReadFloodWaitMax = time.Minute
+	defer stopHelperTimers(client)
+	invoker := &fakeUploadInvoker{respond: func(context.Context, int) ([]byte, error) { return make([]byte, 1024), nil }}
+	client.rawAPI = tg.NewClient(invoker)
+	client.floodGate.Note(100 * time.Millisecond)
+
+	ctx := floodwait.WithStart(context.Background(), time.Now())
+	started := time.Now()
+	if _, err := client.fetchChunkWithHelper(ctx, helperTestFile, 0, 1024); err != nil {
+		t.Fatalf("fetchChunkWithHelper() error = %v", err)
+	}
+	if elapsed := time.Since(started); elapsed < 80*time.Millisecond {
+		t.Fatalf("la lectura volvió en %s: debía esperar el FLOOD_WAIT corto", elapsed)
+	}
+	client.helperForwardWG.Wait()
+	if n := sends(); n != 0 {
+		t.Fatalf("reenvíos = %d con un FLOOD_WAIT corto, se esperaban 0", n)
+	}
+}
