@@ -5,7 +5,7 @@ go 1.27.0
 toolchain go1.27.5
 
 require (
-	github.com/gotd/td v0.179.0
+	github.com/gotd/td v0.180.0
 	github.com/hanwen/go-fuse/v2 v2.12.1
 	golang.org/x/term v0.49.0
 )
