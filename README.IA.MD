@@ -30,7 +30,7 @@ flowchart LR
     end
 
     subgraph PlexContainer["Contenedor Plex Media Server"]
-        PlexMount["/media/telegram (rslave)"]
+        PlexMount["/data/telegram (rslave)"]
         Scanner["ffprobe / Media Analyzer"]
         Player["Video Player / Direct Stream"]
     end
@@ -205,7 +205,7 @@ Para compartir un sistema de archivos FUSE entre múltiples contenedores Docker 
    El contenedor consumidor (Plex) debe recibir los montajes y desmontajes del host:
    ```yaml
    volumes:
-     - /mnt/media/sgmount/media:/media/telegram:ro,rslave   # solo lectura
+     - /mnt/media/sgmount/media:/data/telegram:ro,rslave   # solo lectura
    ```
 
 ### 6.1. Versión de Go y vulnerabilidades
