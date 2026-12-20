@@ -75,8 +75,8 @@ const (
 	fileSuffix       = "_FILE"
 )
 
-// Valores fijos, no configurables: probados en pruebas de carga, y menos
-// variables simplifican la configuración.
+// Valores fijos, no configurables: funcionan bien con varias reproducciones a
+// la vez, y menos variables simplifican la configuración.
 const (
 	// ChunkSize es el tamaño de cada petición upload.getFile: 1 MB, el máximo
 	// que admite Telegram. Uno menor solo multiplica peticiones y FLOOD_WAIT.

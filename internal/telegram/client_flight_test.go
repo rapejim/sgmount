@@ -8,9 +8,9 @@ import (
 )
 
 // Si la descarga del líder entra en pánico, el pánico se propaga (lo recupera el
-// borde FUSE o la precarga), pero el flight debe quedar liberado: sin esto la
-// clave quedaba ocupada para siempre y toda lectura posterior de ese chunk se
-// bloqueaba esperando un flight que nadie iba a cerrar.
+// borde FUSE o la precarga), pero el flight debe quedar liberado: si no, la
+// clave quedaría ocupada para siempre y toda lectura posterior de ese chunk se
+// bloquearía esperando un flight que nadie va a cerrar.
 func TestLeadChunkFlightPanicReleasesFlight(t *testing.T) {
 	client := NewClient(&config.Config{})
 	key := chunkRequestKey{fileID: 1, partIndex: 0, chunkSize: 1024}

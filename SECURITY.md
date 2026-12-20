@@ -37,15 +37,3 @@ Se ejecutan en cada push y en cada pull request (`.github/workflows/ci.yml`). Si
 | Actualizaciones | Dependabot | Módulos Go, imágenes base del `Dockerfile` y acciones de GitHub (`.github/dependabot.yml`). |
 
 Además, las acciones de GitHub están fijadas por SHA, el token del workflow es de solo lectura salvo en el job de publicación, y las imágenes se firman con cosign (keyless) e incluyen SBOM y procedencia.
-
-## Ajustes del repositorio en GitHub
-
-Mientras el repositorio sea privado en el plan gratuito, GitHub no permite protección de ramas, reglas de tags, *secret scanning* ni el aviso privado de vulnerabilidades. Por eso el escaneo de secretos se hace con `gitleaks` en la CI y la publicación de releases comprueba en el propio workflow que el tag apunta a un commit de `main`.
-
-Al hacerlo público, activa en **Settings**:
-
-- **Code security → Private vulnerability reporting** (canal de reporte de esta política).
-- **Code security → Secret scanning** y **Push protection**.
-- **Code security → CodeQL analysis** (*Default setup*).
-- **Rules → Rulesets** para `main` y `develop`: pull request obligatoria, el check `ci` obligatorio y sin force-push ni borrado.
-- Un ruleset de tags `v*` que solo permita crearlos al propietario.
