@@ -82,6 +82,8 @@ Con las variables de esta tabla basta para la mayoría de instalaciones. Las dem
 | `INCLUDE_EXTENSIONS` | `.mkv` | Extensiones permitidas separadas por comas (ej: `.mkv,.mp4`). |
 | `POLL_INTERVAL_MINUTES` | `30` | Minutos entre comprobaciones periódicas de nuevos archivos (1–1440). |
 
+> Hay más variables (rutas, permisos, precarga, descargas simultáneas, esperas por `FLOOD_WAIT` y trazas de depuración) en [Variables avanzadas](#variables-avanzadas). No suele hacer falta tocarlas.
+
 ---
 
 ## Generación de la sesión de usuario
