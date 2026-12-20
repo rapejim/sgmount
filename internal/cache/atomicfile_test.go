@@ -17,7 +17,7 @@ func perm(t *testing.T, path string) os.FileMode {
 	return info.Mode().Perm()
 }
 
-// Carpeta 0700, ficheros 0600, permisos antiguos corregidos y
+// Carpeta 0700, ficheros 0600, permisos demasiado abiertos corregidos y
 // temporales eliminados.
 func TestCachePermissions(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "cache")
@@ -88,8 +88,8 @@ func TestReadCacheFileLimit(t *testing.T) {
 	}
 }
 
-// Un metadata.json truncado (p. ej. tras un corte de luz con versiones
-// anteriores) da error al cargar y no deja datos a medias.
+// Un metadata.json truncado (p. ej. por una copia de seguridad incompleta) da
+// error al cargar y no deja datos a medias.
 func TestLoadTruncatedMetadata(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, metadataFileName), []byte(`{"topics":[{"id":1`), 0o600); err != nil {

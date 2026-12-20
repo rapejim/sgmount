@@ -63,7 +63,7 @@ auth:
 	go run ./cmd/auth
 
 docker-build:
-	docker compose build
+	docker build -t sgmount:local .
 
 up:
 	docker compose up -d

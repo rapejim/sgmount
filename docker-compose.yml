@@ -1,18 +1,18 @@
+# ============================================================================
+# EJEMPLO de despliegue de sgmount junto a Plex Media Server (imagen oficial
+# plexinc/pms-docker). Adapta rutas y zona horaria a tu instalación. Si ya
+# tienes Plex, basta con añadir el servicio sgmount y el volumen de la
+# biblioteca a tu Plex.
+# ============================================================================
 services:
   # ============================================================================
   # Servicio de Montaje FUSE de Telegram
   # ============================================================================
   sgmount:
-    build:
-      context: .
-      dockerfile: Dockerfile
-      # Usuario sin privilegios con el que corre sgmount. Por
-      # defecto 99:100; puedes usar el tuyo (p. ej. 1000:1000). Las carpetas
-      # de montaje y caché y los ficheros de secrets del host deben
-      # pertenecer a este UID:GID (chown).
-      args:
-        SGMOUNT_UID: "99"
-        SGMOUNT_GID: "100"
+    # Imagen publicada (ver "Versiones e imágenes publicadas" en el README
+    # para fijar una versión). Para compilarla tú mismo, ver "Compilar la
+    # imagen" en el README.
+    image: rapejim/sgmount:latest
     container_name: sgmount
     restart: unless-stopped
     # .env solo con configuración no secreta. La sesión y los tokens van como
@@ -52,7 +52,8 @@ services:
       # montaje FUSE aparece en su subcarpeta media/ (MOUNT_PATH por defecto,
       # /mnt/host/media). Así, si el contenedor muere sin desmontar, Docker
       # puede volver a arrancarlo y sgmount limpia el montaje colgado. Debe
-      # ser una carpeta exclusiva de sgmount y pertenecer a 99:100.
+      # ser una carpeta exclusiva de sgmount y pertenecer a 99:100 (el usuario
+      # sin privilegios de la imagen).
       - /mnt/media/sgmount:/mnt/host:rshared
       # Directorio de persistencia para caché de metadatos y chunks temporales
       - ./cache:/cache
@@ -61,8 +62,8 @@ services:
   # Servidor Plex Media Server (consumidor del contenido montado)
   # ============================================================================
   plex:
-    # Versión fijada: actualízala a propósito, no con cada pull.
-    image: lscr.io/linuxserver/plex:1.43.6.11212-fa660d0cd-ls338
+    # Imagen oficial de Plex.
+    image: plexinc/pms-docker:latest
     container_name: plex
     restart: unless-stopped
     # Red bridge con solo el puerto de Plex publicado. Plex analiza
@@ -72,17 +73,23 @@ services:
     ports:
       - "32400:32400/tcp"
     environment:
-      # Los mismos PUID/PGID que sgmount (.env): solo ellos pueden leer el
-      # montaje.
-      - PUID=99
-      - PGID=100
       - TZ=Europe/Madrid
-      - VERSION=docker
+      # Usuario y grupo de Plex: los mismos que PUID/PGID de sgmount (.env),
+      # que son los únicos que pueden leer el montaje.
+      - PLEX_UID=99
+      - PLEX_GID=100
+      # Token para vincular el servidor a tu cuenta en el primer arranque
+      # (https://www.plex.tv/claim, caduca a los pocos minutos):
+      # - PLEX_CLAIM=claim-xxxx
+      # En red bridge, la dirección por la que los clientes encuentran Plex:
+      # - ADVERTISE_IP=http://IP-DE-TU-SERVIDOR:32400/
+    hostname: plex
     volumes:
       - ./plex/config:/config
+      - ./plex/transcode:/transcode
       # El volumen se monta como rslave para recibir las actualizaciones de FUSE
       # Solo lectura: Plex nunca escribe en la biblioteca de Telegram.
-      - /mnt/media/sgmount/media:/media/telegram:ro,rslave
+      - /mnt/media/sgmount/media:/data/telegram:ro,rslave
     depends_on:
       - sgmount
 
