@@ -114,12 +114,12 @@ Si necesitas ver la cadena (por ejemplo, para pegarla en otro sistema), usa `-pr
 
 ## Despliegue con Docker Compose (ejemplo con Plex)
 
-Este es **un ejemplo** de `docker-compose.yml` con sgmount y la imagen oficial de Plex ([`plexinc/pms-docker`](https://github.com/plexinc/pms-docker)). Adapta las rutas, la zona horaria y la versión de Plex a tu instalación; si ya tienes Plex funcionando, basta con añadir el servicio `sgmount` y el volumen de la biblioteca a tu Plex. El [`docker-compose.yml`](docker-compose.yml) del repositorio es este mismo ejemplo, con comentarios.
+Este es **un ejemplo** de `docker-compose.yml` con sgmount y la imagen oficial de Plex ([`plexinc/pms-docker`](https://github.com/plexinc/pms-docker)). Adapta las rutas y la zona horaria a tu instalación; si ya tienes Plex funcionando, basta con añadir el servicio `sgmount` y el volumen de la biblioteca a tu Plex. El [`docker-compose.yml`](docker-compose.yml) del repositorio es este mismo ejemplo, con comentarios.
 
 ```yaml
 services:
   sgmount:
-    image: rapejim/sgmount:latest   # o una versión fijada (ver "Versiones e imágenes publicadas")
+    image: rapejim/sgmount:latest
     container_name: sgmount
     restart: unless-stopped
     env_file: .env          # solo configuración no secreta
@@ -149,7 +149,7 @@ services:
       - ./cache:/cache
 
   plex:
-    image: plexinc/pms-docker:1.43.6.11212-fa660d0cd   # versión fijada
+    image: plexinc/pms-docker:latest
     container_name: plex
     restart: unless-stopped
     ports:
@@ -213,7 +213,7 @@ https://raw.githubusercontent.com/rapejim/sgmount/main/unraid/sgmount.xml
 5. **`PUID` y `PGID`:** propietario y grupo que FUSE reporta para los archivos montados. La plantilla propone `99` (`nobody`) y `100` (`users`), los habituales en Unraid; cámbialos si tu Plex usa otros.
 6. **Plex:** en su contenedor, enlaza `/mnt/user/sgmount/media` con *Access Mode* **Read Only - Slave**.
 
-La plantilla usa `rapejim/sgmount:latest` (la última release; ver [Versiones e imágenes publicadas](#versiones-e-imágenes-publicadas) para fijar una versión) y ya incluye lo necesario para FUSE (`/dev/fuse`, `SYS_ADMIN` y `apparmor:unconfined`).
+La plantilla usa `rapejim/sgmount:latest` (la última release; ver [Versiones e imágenes publicadas](#versiones-e-imágenes-publicadas)) y ya incluye lo necesario para FUSE (`/dev/fuse`, `SYS_ADMIN` y `apparmor:unconfined`).
 
 ---
 
@@ -412,7 +412,7 @@ Los títulos de los temas y los nombres de los ficheros se publican **saneados**
 Plex procesa con `ffprobe` (y al reproducir, con su transcodificador) los ficheros que suben los miembros del grupo de Telegram: es entrada no confiable. Un fichero malicioso podría aprovechar un fallo de esas herramientas. Para reducir el riesgo:
 
 - Restringe quién puede subir ficheros al grupo (solo administradores o miembros de confianza).
-- Mantén Plex actualizado, pero con una versión fijada que actualices a propósito (el ejemplo de Docker Compose no usa `latest`).
+- Mantén Plex actualizado.
 - Monta la biblioteca en Plex en solo lectura y, si no necesitas el descubrimiento en la red local, usa red `bridge` con solo el puerto 32400 publicado, como en el ejemplo.
 
 ---
@@ -429,7 +429,7 @@ Las imágenes son multi-arquitectura (`linux/amd64` y `linux/arm64`) y se public
 
 `latest` cambia únicamente al crear una release. Las versiones siguen [SemVer](https://semver.org/lang/es/).
 
-Para producción se recomienda fijar una versión, o mejor un digest, en lugar de `latest`:
+Los ejemplos usan `latest`. Si prefieres controlar cuándo actualizas, fija una versión o un digest:
 
 ```yaml
 image: rapejim/sgmount:1.0.0
@@ -444,7 +444,7 @@ En Unraid, edita el campo *Repository* del contenedor (p. ej. `rapejim/sgmount:1
 Cada imagen publicada va firmada con [cosign](https://docs.sigstore.dev/) en modo *keyless*: la firma la emite el propio workflow de GitHub mediante OIDC y queda registrada en el registro público de transparencia de Sigstore, así que una imagen subida con credenciales robadas de Docker Hub no pasaría la verificación. Para comprobarla:
 
 ```bash
-cosign verify rapejim/sgmount:1.0.0 \
+cosign verify rapejim/sgmount:latest \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github\.com/rapejim/sgmount/\.github/workflows/ci\.yml@refs/(tags/v[0-9]+\.[0-9]+\.[0-9]+|heads/develop|heads/feature/.+)$'
 ```
@@ -454,8 +454,8 @@ Para aceptar solo releases, usa `@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$` como final
 Las imágenes llevan además atestaciones de **procedencia** (commit, workflow, `Dockerfile` e imágenes base con las que se construyó) y **SBOM** (lista de paquetes de Alpine y módulos de Go que contiene), consultables con:
 
 ```bash
-docker buildx imagetools inspect rapejim/sgmount:1.0.0 --format '{{ json .Provenance }}'
-docker buildx imagetools inspect rapejim/sgmount:1.0.0 --format '{{ json .SBOM }}'
+docker buildx imagetools inspect rapejim/sgmount:latest --format '{{ json .Provenance }}'
+docker buildx imagetools inspect rapejim/sgmount:latest --format '{{ json .SBOM }}'
 ```
 
 Los controles de seguridad y cómo informar de una vulnerabilidad están en [`SECURITY.md`](SECURITY.md).

@@ -1,17 +1,17 @@
 # ============================================================================
 # EJEMPLO de despliegue de sgmount junto a Plex Media Server (imagen oficial
-# plexinc/pms-docker). Adapta rutas, zona horaria y versión de Plex a tu
-# instalación. Si ya tienes Plex, basta con añadir el servicio sgmount y el
-# volumen de la biblioteca a tu Plex.
+# plexinc/pms-docker). Adapta rutas y zona horaria a tu instalación. Si ya
+# tienes Plex, basta con añadir el servicio sgmount y el volumen de la
+# biblioteca a tu Plex.
 # ============================================================================
 services:
   # ============================================================================
   # Servicio de Montaje FUSE de Telegram
   # ============================================================================
   sgmount:
-    # Imagen publicada. Para producción, mejor una versión fijada o un digest
-    # (ver "Versiones e imágenes publicadas" en el README). Para compilarla tú
-    # mismo, ver "Compilar la imagen" en el README.
+    # Imagen publicada (ver "Versiones e imágenes publicadas" en el README
+    # para fijar una versión). Para compilarla tú mismo, ver "Compilar la
+    # imagen" en el README.
     image: rapejim/sgmount:latest
     container_name: sgmount
     restart: unless-stopped
@@ -62,9 +62,8 @@ services:
   # Servidor Plex Media Server (consumidor del contenido montado)
   # ============================================================================
   plex:
-    # Imagen oficial de Plex. Versión fijada: actualízala a propósito, no con
-    # cada pull.
-    image: plexinc/pms-docker:1.43.6.11212-fa660d0cd
+    # Imagen oficial de Plex.
+    image: plexinc/pms-docker:latest
     container_name: plex
     restart: unless-stopped
     # Red bridge con solo el puerto de Plex publicado. Plex analiza
