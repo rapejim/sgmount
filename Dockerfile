@@ -49,8 +49,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 # Usuario sin privilegios con el que corre sgmount. Por defecto
-# 99:100 (nobody:users de Unraid). Con docker compose, que compila la imagen,
-# se puede elegir otro con los build args SGMOUNT_UID y SGMOUNT_GID.
+# 99:100 (nobody:users de Unraid). Al compilar la imagen se puede elegir otro
+# con los build args SGMOUNT_UID y SGMOUNT_GID.
 ARG SGMOUNT_UID=99
 ARG SGMOUNT_GID=100
 

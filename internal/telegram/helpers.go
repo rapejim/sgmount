@@ -629,9 +629,8 @@ func helperName(bot *Client) string {
 
 // isTransientChunkError indica si err es un error temporal del servidor de
 // Telegram al servir una parte concreta del fichero ("-503: Timeout", 500).
-// En pruebas de carga fallaba la misma parte en todos los bots durante
-// uno o dos minutos y después se descargaba con normalidad: no depende de
-// quién la pida.
+// Cuando ocurre, la misma parte falla en todos los bots durante uno o dos
+// minutos y después se descarga con normalidad: no depende de quién la pida.
 //
 // Un tiempo máximo agotado del Userbot (errChunkTimeout) también se trata así.
 func isTransientChunkError(err error) bool {
@@ -801,8 +800,8 @@ func (c *Client) startForwardLocked(file *model.FileItem, state *helperFileState
 
 // userFloodRedirectWait es el FLOOD_WAIT del Userbot a partir del cual una
 // lectura no lo espera y pide el chunk a un bot ayudante. Los más cortos se
-// esperan: en las pruebas de carga pedían entre 10 y 14 s, y reenviar el
-// fichero por una espera de pocos segundos no compensa.
+// esperan: reenviar el fichero por una espera de pocos segundos no compensa
+// (los FLOOD_WAIT habituales de upload.getFile son de 10 a 14 s).
 var userFloodRedirectWait = 10 * time.Second
 
 // userFloodPoll es cada cuánto vuelve a comprobar una lectura, mientras el

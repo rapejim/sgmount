@@ -194,8 +194,8 @@ jobs:
       # puede escribir en la que usan develop y main. Se guarda fuera del
       # workspace para que no entre en el contexto de build (context: .).
       # Sin restore-keys a propósito: restaurar la caché de otro go.sum y
-      # guardarla ampliada la hacía crecer en cada cambio de dependencias
-      # (321 MB -> 505 MB comprimidos en un solo run) hasta agotar el disco.
+      # guardarla ampliada la haría crecer en cada cambio de dependencias
+      # hasta agotar el disco.
       # Al cambiar go.sum o el Dockerfile se compila una vez en frío y se
       # guarda una caché con solo lo que usa el build actual.
       - name: Cache Go build for Docker
