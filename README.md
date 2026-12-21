@@ -24,6 +24,7 @@ Cada tema del chat se proyecta como una carpeta en el sistema de archivos, y den
 - [Seguridad de la sesión](#seguridad-de-la-sesión)
 - [Seguridad del contenedor](#seguridad-del-contenedor)
 - [sgmount y Plex en detalle](#sgmount-y-plex-en-detalle)
+- [Usar sgmount sin Docker](#usar-sgmount-sin-docker)
 - [Versiones e imágenes publicadas](#versiones-e-imágenes-publicadas)
 - [Desarrollo](#desarrollo)
 
@@ -419,6 +420,42 @@ Plex procesa con `ffprobe` (y al reproducir, con su transcodificador) los ficher
 
 ---
 
+## Usar sgmount sin Docker
+
+La forma recomendada de usar sgmount es la imagen Docker: ya trae `fusermount3`, corre sin privilegios y se recupera sola de un montaje colgado. Para probarlo o usarlo directamente en un host Linux, cada [release](https://github.com/rapejim/sgmount/releases) incluye binarios estáticos para `linux/amd64` y `linux/arm64` (`sgmount_<versión>_linux_<arquitectura>.tar.gz`, con `sgmount` y `auth`).
+
+Necesitas `fusermount3` (paquete `fuse3`) y, para que otros usuarios como el de Plex puedan leer el montaje, la línea `user_allow_other` en `/etc/fuse.conf`.
+
+```bash
+tar xzf sgmount_<versión>_linux_amd64.tar.gz
+cd sgmount_<versión>_linux_amd64
+
+# Sesión de usuario (pide teléfono, código y 2FA)
+TELEGRAM_API_ID=... TELEGRAM_API_HASH=... ./auth -o ./telegram_session
+
+# sgmount lee la configuración del entorno: carga el .env y ajusta las rutas
+sudo mkdir -p /srv/sgmount/media /srv/sgmount/cache
+sudo chown "$USER" /srv/sgmount/media /srv/sgmount/cache
+set -a; . ./.env; set +a
+export TELEGRAM_STRING_SESSION_FILE="$PWD/telegram_session"
+export MOUNT_PATH=/srv/sgmount/media CACHE_DIR=/srv/sgmount/cache
+export PUID=$(id -u <usuario de Plex>) PGID=$(id -g <usuario de Plex>)
+./sgmount
+```
+
+`MOUNT_PATH` y `CACHE_DIR` deben pertenecer al usuario que ejecuta sgmount (no hace falta ser root), y el usuario de Plex debe poder llegar hasta `MOUNT_PATH` (por eso no conviene dentro de un `home` privado). Con `Ctrl+C` sgmount desmonta y termina. Si el proceso muere de golpe (`kill -9`), el montaje queda colgado: desmóntalo con `fusermount3 -uz <MOUNT_PATH>` o arranca sgmount de nuevo, que lo hace al iniciar. `./sgmount version` muestra la versión.
+
+Para verificar la descarga, comprueba la firma de `SHA256SUMS` y las sumas de los paquetes:
+
+```bash
+cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/rapejim/sgmount/\.github/workflows/ci\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$'
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+---
+
 ## Versiones e imágenes publicadas
 
 Las imágenes son multi-arquitectura (`linux/amd64` y `linux/arm64`) y se publican en **Docker Hub** (`rapejim/sgmount`) y **GitHub Container Registry** (`ghcr.io/rapejim/sgmount`).
@@ -429,7 +466,7 @@ Las imágenes son multi-arquitectura (`linux/amd64` y `linux/arm64`) y se public
 | Push a `develop` | `develop` |
 | Push a `feature/*` | nombre de la rama normalizado (p. ej. `feature-nueva-cosa`) |
 
-`latest` cambia únicamente al crear una release. Las versiones siguen [SemVer](https://semver.org/lang/es/).
+Cada tag de release crea además una [release de GitHub](https://github.com/rapejim/sgmount/releases) con binarios para [usar sgmount sin Docker](#usar-sgmount-sin-docker). `latest` cambia únicamente al crear una release. Las versiones siguen [SemVer](https://semver.org/lang/es/).
 
 Los ejemplos usan `latest`. Si prefieres controlar cuándo actualizas, fija una versión o un digest:
 
@@ -482,7 +519,7 @@ Las carpetas de montaje y caché y los ficheros de secretos del host deben perte
 
 ### Integración continua y publicación (GitHub Actions)
 
-El workflow [`ci.yml`](.github/workflows/ci.yml) ejecuta en cada push y pull request la comprobación de módulos, el build, los tests, `govulncheck`, el análisis estático (`go vet`, `staticcheck`, `gosec`) y la búsqueda de secretos en el historial (`gitleaks`). Si pasan, publica las imágenes (ver [Versiones e imágenes publicadas](#versiones-e-imágenes-publicadas)) y envía una notificación a Telegram. Ninguna imagen se publica sin que la CI haya pasado.
+El workflow [`ci.yml`](.github/workflows/ci.yml) ejecuta en cada push y pull request la comprobación de módulos, el build, los tests, `govulncheck`, el análisis estático (`go vet`, `staticcheck`, `gosec`) y la búsqueda de secretos en el historial (`gitleaks`). Si pasan, publica las imágenes (ver [Versiones e imágenes publicadas](#versiones-e-imágenes-publicadas)), con un tag de release crea la release de GitHub con los binarios, y envía una notificación a Telegram. Ninguna imagen se publica sin que la CI haya pasado.
 
 `main` solo recibe código estable y no publica por sí misma. **Crear una release:** con el código ya en `main`, crea y sube el tag (`git tag v1.0.0 <commit de main> && git push origin v1.0.0`). Por seguridad, la publicación solo se hace si el tag tiene el formato `vX.Y.Z` exacto, lo ha subido el dueño del repositorio y apunta a un commit que está en `main`; si no, la CI se ejecuta pero no publica.
 
