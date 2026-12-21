@@ -10,6 +10,9 @@ FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06
 
 ARG TARGETOS
 ARG TARGETARCH
+# Versión que muestra sgmount (sgmount version y log de arranque). La CI pasa
+# la del tag de release o el nombre de la rama.
+ARG VERSION=dev
 
 WORKDIR /app
 
@@ -38,7 +41,7 @@ COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
-    go build -mod=readonly -trimpath -ldflags="-s -w" -o /bin/sgmount ./cmd/sgmount
+    go build -mod=readonly -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /bin/sgmount ./cmd/sgmount
 
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \

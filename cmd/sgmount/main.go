@@ -22,9 +22,19 @@ import (
 	"github.com/rapejim/sgmount/internal/telegram"
 )
 
+// version es la versión de sgmount. Se fija al compilar con
+// -ldflags "-X main.version=..." (imagen y binarios de cada release).
+var version = "dev"
+
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		os.Exit(healthcheck())
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "healthcheck":
+			os.Exit(healthcheck())
+		case "version", "-version", "--version":
+			fmt.Println(version)
+			return
+		}
 	}
 	// Como PID 1 del contenedor, sgmount se lanza a sí mismo como proceso hijo
 	// y vigila que el montaje no quede colgado si el hijo cae.
@@ -46,7 +56,7 @@ func main() {
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
 	slog.SetDefault(logger)
-	slog.Info("Iniciando sgmount (Telegram Supergroup FUSE Mount)...", "debug_logs", cfg.DebugLogs)
+	slog.Info("Iniciando sgmount (Telegram Supergroup FUSE Mount)...", "version", version, "debug_logs", cfg.DebugLogs)
 	// Los secretos ya están en cfg: se quitan del entorno para que no los
 	// hereden procesos hijos como fusermount.
 	config.ScrubSecretEnv()

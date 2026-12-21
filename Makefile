@@ -32,8 +32,11 @@ help:
 	@echo "  make logs          - Muestra los logs en tiempo real de sgmount"
 	@echo "  make clean         - Limpia binarios generados"
 
+# Versión que muestra sgmount (sgmount version y log de arranque).
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+
 build:
-	go build -o bin/sgmount ./cmd/sgmount
+	go build -ldflags="-X main.version=$(VERSION)" -o bin/sgmount ./cmd/sgmount
 	go build -o bin/auth ./cmd/auth
 
 test:

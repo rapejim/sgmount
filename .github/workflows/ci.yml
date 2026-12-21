@@ -244,6 +244,9 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Versión que muestra sgmount: X.Y.Z en releases, nombre de rama si no.
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
           # Caché de capas (imágenes base, apk, ...) en la caché de Actions.
           # Un fallo de la caché no debe impedir publicar.
           cache-from: type=gha,scope=docker-publish
@@ -278,8 +281,116 @@ jobs:
             cosign sign --yes "${image}@${DIGEST}"
           done <<< "${IMAGES}"
 
-  notify:
+  # Release de GitHub con binarios para usar sgmount sin Docker. Solo con un
+  # tag vX.Y.Z que haya pasado la CI y la publicación de imágenes (que ya
+  # comprueba el formato del tag, quién lo sube y que esté en main).
+  release:
     needs: [ci, publish]
+    if: >-
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+
+    permissions:
+      # Crear la release y subir sus ficheros.
+      contents: write
+      # Token OIDC para la firma keyless con cosign.
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Binarios estáticos (sin cgo), como los de la imagen. Cada paquete
+      # lleva sgmount, auth, README.md, .env.example y SECURITY.md. tar con
+      # orden, fecha (la del commit) y propietario fijos: el mismo commit da
+      # los mismos ficheros.
+      - name: Build binaries
+        env:
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          mtime="$(git log -1 --format=%cI)"
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            name="sgmount_${version}_linux_${arch}"
+            mkdir -p "build/${name}"
+            for cmd in sgmount auth; do
+              CGO_ENABLED=0 GOOS=linux GOARCH="${arch}" \
+                go build -mod=readonly -trimpath \
+                -ldflags="-s -w -X main.version=${version}" \
+                -o "build/${name}/${cmd}" "./cmd/${cmd}"
+            done
+            cp README.md .env.example SECURITY.md "build/${name}/"
+            tar --sort=name --mtime="${mtime}" --owner=0 --group=0 --numeric-owner \
+              -C build -cf - "${name}" | gzip -n > "dist/${name}.tar.gz"
+          done
+          (cd dist && sha256sum -- *.tar.gz > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      # Firma keyless (Sigstore) de SHA256SUMS, igual que las imágenes: el
+      # certificado identifica este workflow y el tag.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
+
+      - name: Sign checksums
+        shell: bash
+        run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+
+      # Notas con la imagen, los binarios y cómo verificarlos; los cambios de
+      # la versión se añaden después editando la release. Si la release ya
+      # existe (por ejemplo, al relanzar el workflow), solo se vuelven a subir
+      # los ficheros y se conservan sus notas.
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+          IMAGE: ${{ env.IMAGE_NAME }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" --repo "${REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --repo "${REPOSITORY}" --clobber
+            exit 0
+          fi
+          version="${TAG#v}"
+          cat > notes.md <<EOF
+          ## Imagen Docker (recomendado)
+
+          \`${IMAGE}:${version}\` en Docker Hub y \`ghcr.io/${IMAGE}:${version}\`, para \`linux/amd64\` y \`linux/arm64\`. Ver el README.
+
+          ## Binarios
+
+          \`sgmount_${version}_linux_amd64.tar.gz\` y \`sgmount_${version}_linux_arm64.tar.gz\` contienen \`sgmount\` y \`auth\`, estáticos, para usar sgmount sin Docker (ver *Usar sgmount sin Docker* en el README).
+
+          Verificar la firma de \`SHA256SUMS\` y las sumas de los paquetes:
+
+          \`\`\`bash
+          cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \\
+            --certificate-identity "https://github.com/${REPOSITORY}/.github/workflows/ci.yml@refs/tags/${TAG}"
+          sha256sum --check --ignore-missing SHA256SUMS
+          \`\`\`
+          EOF
+          gh release create "${TAG}" dist/* --repo "${REPOSITORY}" \
+            --title "${TAG}" --verify-tag --notes-file notes.md
+
+  notify:
+    needs: [ci, publish, release]
     # Notifica pushes y pull requests; always() permite avisar también si
     # CI/publicación fallan.
     if: ${{ always() }}
@@ -301,6 +412,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           CI_RESULT: ${{ needs.ci.result }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
+          RELEASE_RESULT: ${{ needs.release.result }}
           # Datos del commit (push) y del PR (pull_request). Mensaje, título y
           # rama los controla quien hace el commit o abre el PR: se pasan solo
           # por entorno, nunca interpolados en el script.
@@ -325,7 +437,8 @@ jobs:
           fi
 
           # Resultados posibles de un job: success, failure, cancelled, skipped.
-          # "skipped" en publish es normal (rama sin publicación) y no es un fallo.
+          # "skipped" en publish es normal (rama sin publicación) y no es un fallo;
+          # release solo corre con tags de release.
           if [[ "${CI_RESULT}" == "cancelled" ]]; then
             STATUS_ICON="⚠️"
             STATUS_TEXT="CI cancelada"
@@ -341,6 +454,9 @@ jobs:
           elif [[ "${PUBLISH_RESULT}" != "success" ]]; then
             STATUS_ICON="❌"
             STATUS_TEXT="Publicación fallida"
+          elif [[ "${RELEASE_RESULT}" == "failure" || "${RELEASE_RESULT}" == "cancelled" ]]; then
+            STATUS_ICON="❌"
+            STATUS_TEXT="Imágenes publicadas; release de GitHub fallida"
           else
             STATUS_ICON="✅"
             STATUS_TEXT="Construcción y publicación completada"
