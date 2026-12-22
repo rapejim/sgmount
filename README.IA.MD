@@ -69,6 +69,8 @@ sgmount/
 │   │   └── cache_test.go      # Tests de desalojo LRU y serialización/deserialización atómica.
 │   ├── fsname/fsname.go       # Saneado (Sanitize) y desduplicado determinista (Assign) de
 │   │                          # nombres de entrada FUSE elegidos por terceros.
+│   ├── splitzip/              # Índice de zips partidos (.zip.001...): agrupa partes y localiza ficheros Store
+│   ├── stream/extents.go      # Lectura de un fichero repartido entre varias partes
 │   ├── stream/reader.go       # Implementación de io.ReaderAt: mapeo de offsets arbitrarios a chunks
 │   │   │                      # de 1MB, deduplicación de descargas concurrentes y prefetcher
 │   │   │                      # (uno por fichero, solo con lectura secuencial).
@@ -172,6 +174,8 @@ Cuando Plex indexa un archivo:
 - **Nivel 1: Metadatos (`MetadataStore`)**
   - Mantiene en RAM la lista de temas y archivos para que llamadas como `ls`, `stat` y `readdir` tengan latencia cero y no consulten a Telegram.
   - **Filtrado dinámico de temas vacíos:** `SyncState`, `GetTopics` y `GetTopicByName` omiten estrictamente cualquier tema que no contenga al menos un archivo compatible con el filtro de extensiones (`INCLUDE_EXTENSIONS`). Si un tema se queda sin archivos en un ciclo de polling posterior, se poda de inmediato del árbol en memoria y FUSE deja de listarlo (`ENOENT`).
+  - **Zips partidos** (`Config.SplitArchivesEnabled`: `.001` y alguna extensión no numérica en `INCLUDE_EXTENSIONS`): tras cada sincronización completa, `indexArchives` (`cmd/sgmount/archives.go`) analiza con `splitzip.Analyze` los conjuntos sin análisis guardado, en bloques de 64 KB, y `MetadataStore` los guarda en `split_archives` por los Document ID de sus partes. `publishedFilesLocked` sustituye al construir el índice de nombres las partes por `FileItem` virtuales (ID negativo, `Extents` con los tramos de cada parte), que `FileNode` lee con `stream.ExtentReader`. Los `FileItem` virtuales nunca se guardan ni se pasan al cliente de Telegram: las descargas y la caché usan siempre los de las partes. Un zip que no sirve se guarda con `reason` para no repetir el análisis; un fallo de descarga no se guarda y se reintenta en el siguiente ciclo.
+  - En modo `movies` los resultados parciales de una búsqueda se añaden a lo ya publicado (`MergeFlatFiles`/`MergeState`), y solo la búsqueda completa retira lo que ya no existe.
   - Se vuelca atómicamente a `metadata.json` en `CACHE_DIR` para que los reinicios del contenedor sean instantáneos (*warm start*), preservando únicamente temas con contenido.
 - **Nivel 2: Chunks (`MemoryChunkCache`)**
   - Estructura LRU basada en un mapa concurrente y una lista doblemente enlazada (`container/list`).

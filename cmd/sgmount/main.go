@@ -95,6 +95,10 @@ func main() {
 
 	// 3. Inicializar Almacén de Metadatos y Caché LRU de Chunks
 	metaStore := cache.NewMetadataStore(cfg.CacheDir)
+	if cfg.SplitArchivesEnabled() {
+		slog.Info("Los zips partidos (.zip.001, .zip.002...) sin comprimir se mostrarán como los ficheros de su interior")
+		metaStore.PublishArchiveEntries(cfg.IsArchiveEntryIncluded)
+	}
 	if err := metaStore.LoadFromDisk(); err != nil {
 		slog.Warn("No se pudo cargar la caché de metadatos previa", "err", err)
 	}
@@ -187,7 +191,7 @@ func main() {
 	go func() {
 		defer syncWG.Done()
 		slog.Info("Ejecutando sincronización inicial de archivos...")
-		if err := syncTelegramData(ctx, tgClient, metaStore, cfg.ContentType); err != nil && ctx.Err() == nil {
+		if err := syncLibrary(ctx, tgClient, metaStore, cfg); err != nil && ctx.Err() == nil {
 			slog.Warn("Error durante sincronización inicial", "err", err)
 		}
 
@@ -198,7 +202,7 @@ func main() {
 			select {
 			case <-pollTimer.C:
 				slog.Info("Ejecutando polling periódico de actualización...", "interval", cfg.PollInterval)
-				if err := syncTelegramData(ctx, tgClient, metaStore, cfg.ContentType); err != nil {
+				if err := syncLibrary(ctx, tgClient, metaStore, cfg); err != nil {
 					slog.Error("Error en sincronización periódica", "err", err)
 				}
 			case <-ctx.Done():
@@ -292,7 +296,10 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 				checkpoint.Completed[key] = true
 				all := flattenCheckpointFiles(checkpoint.Files)
 				rootFiles, partFilesByTopic = classifyMovieFiles(all, topicsByID)
-				store.SyncMovieFiles(topics, rootFiles, partFilesByTopic)
+				// Lo ya publicado se conserva hasta completar la búsqueda: un zip
+				// no se puede mostrar mientras solo se conocen algunas partes.
+				store.MergeFlatFiles(rootFiles)
+				store.MergeState(topics, partFilesByTopic)
 				if err := store.SaveToDisk(); err != nil {
 					return err
 				}

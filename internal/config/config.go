@@ -399,6 +399,32 @@ func (c *Config) IsExtensionIncluded(fileName string) bool {
 	return c.IncludeExtensions[ext]
 }
 
+// SplitArchivesEnabled indica si se muestra el contenido de los zips partidos
+// en lugar de sus partes: hace falta incluir las partes (.001) y la extensión de
+// algún fichero de su interior (p. ej. .mkv).
+func (c *Config) SplitArchivesEnabled() bool {
+	if !c.IncludeExtensions[".001"] {
+		return false
+	}
+	for ext := range c.IncludeExtensions {
+		if !isPartExtension(ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsArchiveEntryIncluded comprueba si se muestra un fichero del interior de un
+// zip partido.
+func (c *Config) IsArchiveEntryIncluded(fileName string) bool {
+	return !isPartExtension(filepath.Ext(fileName)) && c.IsExtensionIncluded(fileName)
+}
+
+// isPartExtension indica una extensión numérica, como .001.
+func isPartExtension(ext string) bool {
+	return len(ext) > 1 && strings.Trim(ext[1:], "0123456789") == ""
+}
+
 // IncludedExtensions returns configured extensions in stable order.
 func (c *Config) IncludedExtensions() []string {
 	extensions := make([]string, 0, len(c.IncludeExtensions))
