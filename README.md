@@ -80,7 +80,7 @@ Con las variables de esta tabla basta para la mayoría de instalaciones. Las dem
 | `CACHE_SIZE_MB` | `1024` | Tamaño máximo en MB de la caché de chunks en memoria (64–65536). Más caché sirve los saltos cortos sin pedir nada a Telegram; si la subes, sube también el límite de memoria del contenedor (unas 1,5 veces la caché). |
 | `EXCLUDE_TOPIC_IDS` | *Vacío* | IDs numéricos de temas a excluir separados por comas (ej: `1,2`). |
 | `EXCLUDE_TOPIC_NAMES` | *Vacío* | Nombres de temas a excluir (ej: `General,Normas,Spam`). |
-| `INCLUDE_EXTENSIONS` | `.mkv` | Extensiones permitidas separadas por comas (ej: `.mkv,.mp4`). |
+| `INCLUDE_EXTENSIONS` | `.mkv` | Extensiones permitidas separadas por comas (ej: `.mkv,.mp4`). Para ver directamente los vídeos de zips partidos, ver [Vídeos dentro de zips partidos](#vídeos-dentro-de-zips-partidos). |
 | `POLL_INTERVAL_MINUTES` | `30` | Minutos entre comprobaciones periódicas de nuevos archivos (1–1440). |
 
 > Hay más variables (rutas, permisos, precarga, descargas simultáneas, esperas por `FLOOD_WAIT` y trazas de depuración) en [Variables avanzadas](#variables-avanzadas). No suele hacer falta tocarlas.
@@ -409,6 +409,26 @@ Los títulos de los temas y los nombres de los ficheros se publican **saneados**
 
 - `/`, caracteres de control e invisibles se sustituyen por `_` (p. ej. el tema `Serie/Temporada 1` aparece como `Serie_Temporada 1`). Los nombres de más de 255 bytes se recortan conservando la extensión, y los que quedan vacíos o son `.` o `..` aparecen como `topic_<ID>` o `file_<ID>`.
 - Si dos temas tienen el mismo título, o dos ficheros el mismo nombre en una carpeta, el más antiguo conserva el nombre y los demás llevan su ID entre paréntesis: `Duplicado (1234)`, `Pelicula (5678).mkv`. Estos nombres no cambian entre sincronizaciones.
+
+### Vídeos dentro de zips partidos
+
+Un vídeo que supera el tamaño máximo de Telegram se puede subir en un zip partido (`Pelicula.zip.001`, `Pelicula.zip.002`...). Si el zip está **sin comprimir y sin contraseña**, sgmount muestra el vídeo de su interior en lugar de las partes, y Plex lo analiza y lo reproduce como cualquier otro, sin extraer nada.
+
+Se activa al incluir la extensión del vídeo y las de **todas** las partes que pueda haber:
+
+```env
+INCLUDE_EXTENSIONS=.mkv,.001,.002,.003
+```
+
+Solo con las extensiones de las partes (`.001,.002`) se ven las partes tal cual, por si quieres extraerlas con 7-Zip desde el montaje.
+
+- **Índice:** tras cada sincronización, sgmount lee el índice de los zips nuevos (unas pocas peticiones pequeñas por zip) y lo guarda en `metadata.json`. En una biblioteca grande, la primera vez los vídeos van apareciendo poco a poco; hasta entonces se ven las partes.
+- **Zips comprimidos, con contraseña o a los que les falta una parte:** se siguen viendo las partes, y el motivo aparece una vez en los logs (`Zip partido con contenido que no se puede mostrar`). Cuando llega la parte que falta, el zip se analiza de nuevo.
+- **Nombre:** el vídeo se ve con el nombre que tiene dentro del zip, sin carpetas. Los ficheros del zip con otras extensiones no se muestran.
+- **Con `CONTENT_TYPE=movies`**, el vídeo aparece en la raíz.
+- Para crear un zip así con 7-Zip: `7z a -tzip -mx=0 -v2000m Pelicula.zip Pelicula.mkv`.
+
+No se admiten otros formatos partidos (`.z01`, `.rar`, `.7z.001`).
 
 ### Plex analiza contenido no confiable
 

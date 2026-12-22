@@ -25,6 +25,11 @@ type FileItem struct {
 	MimeType      string    `json:"mime_type"`      // Tipo MIME reportado
 	DCID          int       `json:"dc_id"`          // Datacenter ID donde reside el archivo
 	Date          time.Time `json:"date"`           // Fecha del mensaje
+
+	// Extents solo lo tienen los ficheros virtuales (el interior de un archivo
+	// partido): sus bytes son la concatenación de estos tramos. Se calcula al
+	// construir el índice de nombres y no se guarda en disco.
+	Extents []Extent `json:"-"`
 }
 
 // FileLocationInput encapsula los parámetros para solicitar chunks de un documento por MTProto.
