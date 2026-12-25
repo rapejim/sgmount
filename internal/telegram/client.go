@@ -83,6 +83,9 @@ type Client struct {
 	// para rechazar en el acto las descargas que no puedan esperarlo.
 	floodGate floodwait.Gate
 
+	// files descarga los chunks por los servidores de ficheros de Telegram.
+	files fileServers
+
 	// ready publica a los lectores concurrentes (FUSE) que rawAPI, peer, channel,
 	// botHelpers y helperBots ya están inicializados. Ver ready.go.
 	ready readiness
@@ -242,6 +245,7 @@ func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) er
 	startErr = client.Run(ctx, func(ctx context.Context) error {
 		slog.Debug("Cliente MTProto conectado; iniciando autenticación y resolución del chat")
 		c.rawAPI = tg.NewClient(client)
+		c.useFileServers(client)
 		c.downloader = downloader.NewDownloader()
 
 		// 1. El Userbot es obligatorio para indexar chats e historial.

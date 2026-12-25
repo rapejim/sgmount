@@ -57,6 +57,10 @@ type Config struct {
 	// MaxDownloads es el máximo de descargas de chunks simultáneas de todo el
 	// proceso.
 	MaxDownloads int
+	// MediaServers descarga los chunks por los servidores de Telegram dedicados
+	// a ficheros (media_only), que no tienen el límite de velocidad de los
+	// normales.
+	MediaServers bool
 
 	// Topes de espera por FLOOD_WAIT. Ver LoadFromEnv.
 	ReadFloodWaitMax time.Duration
@@ -126,6 +130,7 @@ func LoadFromEnv() (*Config, error) {
 	cfg.CacheSizeMB = cfg.intEnv("CACHE_SIZE_MB", 1024, 64, 65536)
 	cfg.PrefetchChunks = cfg.intEnv("PREFETCH_CHUNKS", 16, 0, 64)
 	cfg.MaxDownloads = cfg.intEnv("MAX_CONCURRENT_DOWNLOADS", 8, 1, 64)
+	cfg.MediaServers = cfg.boolEnv("TELEGRAM_MEDIA_SERVERS", true)
 	cfg.DebugLogs = cfg.boolEnv("DEBUG_LOGS", false)
 	cfg.FileUID = cfg.uint32Env("PUID")
 	cfg.FileGID = cfg.uint32Env("PGID")
