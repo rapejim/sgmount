@@ -37,6 +37,7 @@ Cada tema del chat se proyecta como una carpeta en el sistema de archivos, y den
 - 🚀 **Caché de chunks y de metadatos:** los listados y atributos se sirven desde caché local, así que el escáner de Plex no genera peticiones repetidas a Telegram y los ficheros [no desaparecen](#qué-ve-plex-cuando-telegram-limita-las-descargas-flood_wait) aunque Telegram limite las descargas.
 - 🛡️ **Prevención de `FLOOD_WAIT`:** sincronización periódica espaciada, límite de descargas simultáneas y esperas acotadas para no dejar el montaje colgado.
 - 👥 **Bots ayudantes opcionales:** reparten las descargas de las reproducciones entre varias cuentas para esquivar los límites de Telegram. Ver [Bots ayudantes](#bots-ayudantes).
+- 📦 **Zips partidos sin extraer:** muestra los ficheros guardados sin comprimir en zips partidos (`.zip.001`, `.zip.002`...) como si fueran ficheros normales. Ver [Ficheros dentro de zips partidos](#ficheros-dentro-de-zips-partidos).
 - 🚫 **Filtros de exclusión:** excluye temas por ID o por nombre.
 - 🔒 **Endurecido:** proceso sin root ni capacidades, sistema de ficheros de solo lectura y secretos en ficheros. Ver [Seguridad del contenedor](#seguridad-del-contenedor).
 - 🐳 **ARM64 y AMD64:** funciona en Raspberry Pi, NAS (Synology, QNAP, Unraid) y servidores Linux x86_64.
@@ -80,7 +81,7 @@ Con las variables de esta tabla basta para la mayoría de instalaciones. Las dem
 | `CACHE_SIZE_MB` | `1024` | Tamaño máximo en MB de la caché de chunks en memoria (64–65536). Más caché sirve los saltos cortos sin pedir nada a Telegram; si la subes, sube también el límite de memoria del contenedor (unas 1,5 veces la caché). |
 | `EXCLUDE_TOPIC_IDS` | *Vacío* | IDs numéricos de temas a excluir separados por comas (ej: `1,2`). |
 | `EXCLUDE_TOPIC_NAMES` | *Vacío* | Nombres de temas a excluir (ej: `General,Normas,Spam`). |
-| `INCLUDE_EXTENSIONS` | `.mkv` | Extensiones permitidas separadas por comas (ej: `.mkv,.mp4`). Para ver directamente los vídeos de zips partidos, ver [Vídeos dentro de zips partidos](#vídeos-dentro-de-zips-partidos). |
+| `INCLUDE_EXTENSIONS` | `.mkv` | Extensiones permitidas separadas por comas (ej: `.mkv,.mp4`). Para ver directamente los ficheros guardados en zips partidos, ver [Ficheros dentro de zips partidos](#ficheros-dentro-de-zips-partidos). |
 | `POLL_INTERVAL_MINUTES` | `30` | Minutos entre comprobaciones periódicas de nuevos archivos (1–1440). |
 
 > Hay más variables (rutas, permisos, precarga, descargas simultáneas, esperas por `FLOOD_WAIT` y trazas de depuración) en [Variables avanzadas](#variables-avanzadas). No suele hacer falta tocarlas.
@@ -410,11 +411,11 @@ Los títulos de los temas y los nombres de los ficheros se publican **saneados**
 - `/`, caracteres de control e invisibles se sustituyen por `_` (p. ej. el tema `Serie/Temporada 1` aparece como `Serie_Temporada 1`). Los nombres de más de 255 bytes se recortan conservando la extensión, y los que quedan vacíos o son `.` o `..` aparecen como `topic_<ID>` o `file_<ID>`.
 - Si dos temas tienen el mismo título, o dos ficheros el mismo nombre en una carpeta, el más antiguo conserva el nombre y los demás llevan su ID entre paréntesis: `Duplicado (1234)`, `Pelicula (5678).mkv`. Estos nombres no cambian entre sincronizaciones.
 
-### Vídeos dentro de zips partidos
+### Ficheros dentro de zips partidos
 
-Un vídeo que supera el tamaño máximo de Telegram se puede subir en un zip partido (`Pelicula.zip.001`, `Pelicula.zip.002`...). Si el zip está **sin comprimir y sin contraseña**, sgmount muestra el vídeo de su interior en lugar de las partes, y Plex lo analiza y lo reproduce como cualquier otro, sin extraer nada.
+Un fichero que supera el tamaño máximo de Telegram se puede subir en un zip partido (`Pelicula.zip.001`, `Pelicula.zip.002`...). Si el zip está **sin comprimir y sin contraseña**, sgmount muestra los ficheros de su interior en lugar de las partes, y se leen como cualquier otro, sin extraer nada. Sirve para cualquier tipo de fichero (vídeo, música, documentos, subtítulos...), y Plex analiza y reproduce los vídeos y la música con normalidad.
 
-Se activa al incluir la extensión del vídeo y las de **todas** las partes que pueda haber:
+Se activa al incluir las extensiones de los ficheros que quieres ver y las de **todas** las partes que pueda haber:
 
 ```env
 INCLUDE_EXTENSIONS=.mkv,.001,.002,.003
@@ -422,10 +423,10 @@ INCLUDE_EXTENSIONS=.mkv,.001,.002,.003
 
 Solo con las extensiones de las partes (`.001,.002`) se ven las partes tal cual, por si quieres extraerlas con 7-Zip desde el montaje.
 
-- **Índice:** tras cada sincronización, sgmount lee el índice de los zips nuevos (unas pocas peticiones pequeñas por zip) y lo guarda en `metadata.json`. En una biblioteca grande, la primera vez los vídeos van apareciendo poco a poco; hasta entonces se ven las partes.
-- **Zips comprimidos, con contraseña o a los que les falta una parte:** se siguen viendo las partes, y el motivo aparece una vez en los logs (`Zip partido con contenido que no se puede mostrar`). Cuando llega la parte que falta, el zip se analiza de nuevo.
-- **Nombre:** el vídeo se ve con el nombre que tiene dentro del zip, sin carpetas. Los ficheros del zip con otras extensiones no se muestran.
-- **Con `CONTENT_TYPE=movies`**, el vídeo aparece en la raíz.
+- **Qué se muestra:** los ficheros del zip cuya extensión esté en `INCLUDE_EXTENSIONS`; el resto se ignora. Si no hay ninguno, se siguen viendo las partes.
+- **Nombres:** cada fichero se ve con el nombre que tiene dentro del zip, sin sus carpetas: en la carpeta del tema con `CONTENT_TYPE=shows` y en la raíz con `movies`.
+- **Índice:** tras cada sincronización, sgmount lee el índice de los zips nuevos (unas pocas peticiones pequeñas por zip) y lo guarda en `metadata.json`. En una biblioteca grande, la primera vez los ficheros van apareciendo poco a poco; hasta entonces se ven las partes.
+- **Zips comprimidos, con contraseña o a los que les falta una parte:** se siguen viendo las partes, y el motivo aparece una vez en los logs (`Zip partido con contenido que no se puede mostrar`). Cuando llega la parte que falta, el zip se analiza de nuevo. Si un zip mezcla ficheros comprimidos y sin comprimir, solo se muestran los que están sin comprimir.
 - Para crear un zip así con 7-Zip: `7z a -tzip -mx=0 -v2000m Pelicula.zip Pelicula.mkv`.
 
 No se admiten otros formatos partidos (`.z01`, `.rar`, `.7z.001`).
@@ -491,12 +492,12 @@ Cada tag de release crea además una [release de GitHub](https://github.com/rape
 Los ejemplos usan `latest`. Si prefieres controlar cuándo actualizas, fija una versión o un digest:
 
 ```yaml
-image: rapejim/sgmount:1.0.0
+image: rapejim/sgmount:1.1.0
 # o, inmutable:
 image: rapejim/sgmount@sha256:<digest>
 ```
 
-En Unraid, edita el campo *Repository* del contenedor (p. ej. `rapejim/sgmount:1.0.0`). El digest de una versión se obtiene con `docker buildx imagetools inspect rapejim/sgmount:1.0.0`.
+En Unraid, edita el campo *Repository* del contenedor (p. ej. `rapejim/sgmount:1.1.0`). El digest de una versión se obtiene con `docker buildx imagetools inspect rapejim/sgmount:1.1.0`.
 
 ### Verificar la imagen (firma, procedencia y SBOM)
 
