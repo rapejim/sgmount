@@ -12,6 +12,7 @@
   <Overview>Montaje FUSE de archivos multimedia de un supergrupo de Telegram. Requiere API ID, API Hash, sesión de usuario (recomendado en un fichero de la carpeta de secretos) y el ID del chat. El montaje aparece en la subcarpeta media de la carpeta padre elegida (por defecto /mnt/user/sgmount/media). El contenedor corre como el usuario sin privilegios 99:100: la carpeta padre del montaje, la de caché y los ficheros de secretos del host deben pertenecer a 99:100 (chown -R 99:100). Si subes CACHE_SIZE_MB, sube también --memory en Extra Parameters. latest es siempre la última release; para fijar una versión, cambia Repository a rapejim/sgmount:X.Y.Z (o a un digest @sha256:...).</Overview>
   <Category>Tools: Other</Category>
   <WebUI/>
+  <Icon>https://raw.githubusercontent.com/rapejim/sgmount/main/assets/icon-light.png</Icon>
   <ExtraParams>--cap-drop ALL --cap-add SYS_ADMIN --device /dev/fuse:/dev/fuse --security-opt apparmor:unconfined --read-only --tmpfs /tmp --pids-limit 512 --memory 1536m</ExtraParams>
   <PostArgs/>
   <CPUset/>
