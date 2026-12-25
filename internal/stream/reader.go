@@ -175,7 +175,19 @@ func (r *FileReader) ReadAtContext(ctx context.Context, p []byte, offset int64) 
 // ReadAtAccess es como ReadAtContext, pero detecta la lectura secuencial con el
 // patrón de acceso acc, propio de cada descriptor abierto. Solo se precarga
 // cuando el acceso es secuencial.
-func (r *FileReader) ReadAtAccess(ctx context.Context, p []byte, offset int64, acc *Access) (totalRead int, readErr error) {
+func (r *FileReader) ReadAtAccess(ctx context.Context, p []byte, offset int64, acc *Access) (int, error) {
+	n, err := r.readAt(ctx, p, offset)
+	if n > 0 && (err == nil || errors.Is(err, io.EOF)) {
+		end := offset + int64(n)
+		if window := acc.observe(offset, end, r.chunkSize, r.prefetchChunks); window > 0 {
+			r.schedulePrefetch(prefetchReq{start: int((end-1)/int64(r.chunkSize)) + 1, window: window})
+		}
+	}
+	return n, err
+}
+
+// readAt lee de la caché o de Telegram, sin precargar.
+func (r *FileReader) readAt(ctx context.Context, p []byte, offset int64) (totalRead int, readErr error) {
 	started := time.Now()
 	ctx = floodwait.WithStart(ctx, started)
 	slog.Debug("Solicitud de lectura de archivo", "file_name", r.file.FileName, "file_id", r.file.ID, "offset", offset, "requested_bytes", len(p))
@@ -249,12 +261,6 @@ func (r *FileReader) ReadAtAccess(ctx context.Context, p []byte, offset int64, a
 
 		copy(p[totalRead:totalRead+int(toCopy)], chunkData[inChunkOffset:inChunkOffset+toCopy])
 		totalRead += int(toCopy)
-	}
-
-	// Precarga en segundo plano de los siguientes chunks, solo si el acceso
-	// es secuencial.
-	if window := acc.observe(offset, offset+int64(totalRead), r.chunkSize, r.prefetchChunks); window > 0 {
-		r.schedulePrefetch(prefetchReq{start: endChunk + 1, window: window})
 	}
 
 	if int64(totalRead) < int64(len(p)) && offset+int64(totalRead) >= r.file.FileSize {

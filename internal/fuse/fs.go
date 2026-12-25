@@ -269,7 +269,7 @@ type FileNode struct {
 	limiter             *stream.Limiter
 
 	readerMu sync.Mutex
-	reader   *stream.FileReader
+	reader   fileReader
 }
 
 var _ = (gofuse.NodeOpener)((*FileNode)(nil))
@@ -290,40 +290,54 @@ func (fn *FileNode) Open(ctx context.Context, flags uint32) (gofuse.FileHandle, 
 	slog.Debug("Apertura de archivo FUSE", "file_name", fn.file.FileName, "file_id", fn.file.ID, "flags", flags)
 	fn.readerMu.Lock()
 	if fn.reader == nil {
-		fn.reader = stream.NewFileReader(
-			fn.file,
-			fn.chunkSize,
-			fn.prefetchChunks,
-			fn.chunkCache,
-			fn.fetcher,
-			fn.fileParallelism(),
-		)
-		fn.reader.SetLimiter(fn.limiter)
+		fn.reader = fn.newReader()
 	}
 	fn.readerMu.Unlock()
 
 	return &FileHandle{reader: fn.reader, access: &stream.Access{}}, fuse.FOPEN_KEEP_CACHE, 0
 }
 
+// fileReader es lo que necesita FileHandle: un FileReader o, para el interior de
+// un archivo partido, un ExtentReader.
+type fileReader interface {
+	ReadAtAccess(ctx context.Context, p []byte, offset int64, acc *stream.Access) (int, error)
+}
+
+func (fn *FileNode) newReader() fileReader {
+	if len(fn.file.Extents) == 0 {
+		return fn.newFileReader(fn.file)
+	}
+	reader := stream.NewExtentReader(fn.chunkSize, fn.prefetchChunks)
+	for _, ext := range fn.file.Extents {
+		reader.Add(fn.newFileReader(ext.File), ext.Offset, ext.Length)
+	}
+	return reader
+}
+
+func (fn *FileNode) newFileReader(file *model.FileItem) *stream.FileReader {
+	reader := stream.NewFileReader(file, fn.chunkSize, fn.prefetchChunks, fn.chunkCache, fn.fetcher, fn.fileParallelism(file))
+	reader.SetLimiter(fn.limiter)
+	return reader
+}
+
 // fileParallelism adapta prefetchParallelism, que depende del fichero (bots
 // con copia de este fichero), a la firma que espera stream.
-func (fn *FileNode) fileParallelism() func() int {
+func (fn *FileNode) fileParallelism(file *model.FileItem) func() int {
 	if fn.prefetchParallelism == nil {
 		return nil
 	}
-	file := fn.file
 	return func() int { return fn.prefetchParallelism(file) }
 }
 
 // FileHandle maneja las llamadas de lectura Read() desde el kernel de Linux.
 type FileHandle struct {
-	reader *stream.FileReader
+	reader fileReader
 	access *stream.Access // patrón de acceso de este descriptor
 }
 
 var _ = (gofuse.FileReader)((*FileHandle)(nil))
 
-// Read satisface gofuse.FileReader delegando en FileReader.ReadAtContext.
+// Read satisface gofuse.FileReader delegando en fileReader.ReadAtAccess.
 //
 // El contexto de la petición FUSE se propaga hasta la descarga: si el kernel
 // interrumpe la lectura (p. ej. Plex cierra el fichero o salta a otra posición)

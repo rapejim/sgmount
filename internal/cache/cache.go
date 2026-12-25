@@ -134,6 +134,12 @@ type MetadataStore struct {
 	// se pide y se invalida en cada rebuildNamesLocked.
 	rootFallbackEntries []FileEntry
 	rootFallbackByName  map[string]*model.FileItem
+
+	// Zips partidos ya analizados, por la clave de sus partes. entryIncluded
+	// decide qué ficheros de su interior se publican; con nil se publican
+	// siempre las partes.
+	archives      map[string]*model.SplitArchive
+	entryIncluded func(fileName string) bool
 }
 
 // NewMetadataStore inicializa el almacén de metadatos.
@@ -149,6 +155,7 @@ func NewMetadataStore(cacheDir string) *MetadataStore {
 		fileEntries:  make(map[int][]FileEntry),
 		filesByTopic: make(map[int][]*model.FileItem),
 		filesByID:    make(map[int64]*model.FileItem),
+		archives:     make(map[string]*model.SplitArchive),
 	}
 }
 
@@ -443,7 +450,7 @@ func (s *MetadataStore) rootFallback() ([]FileEntry, map[string]*model.FileItem)
 	if s.rootFallbackByName == nil {
 		var files []*model.FileItem
 		for _, topicFiles := range s.filesByTopic {
-			files = append(files, topicFiles...)
+			files = append(files, s.publishedFilesLocked(topicFiles)...)
 		}
 		entries := namedFiles(files, s.topicsByName)
 		byName := make(map[string]*model.FileItem, len(entries))
@@ -498,7 +505,7 @@ func (s *MetadataStore) rebuildNamesLocked() {
 		if topicID == 0 {
 			reserved = s.topicsByName
 		}
-		entries := namedFiles(files, reserved)
+		entries := namedFiles(s.publishedFilesLocked(files), reserved)
 		byName := make(map[string]*model.FileItem, len(entries))
 		for _, entry := range entries {
 			byName[entry.Name] = entry.File
@@ -543,6 +550,7 @@ type metadataSnapshot struct {
 	Topics    []*model.Topic            `json:"topics"`
 	Files     map[int][]*model.FileItem `json:"files"`
 	FlatFiles []*model.FileItem         `json:"flat_files,omitempty"`
+	Archives  []*model.SplitArchive     `json:"split_archives,omitempty"`
 }
 
 // SearchCheckpoint stores resumable search progress separately from metadata.json.
@@ -622,6 +630,15 @@ func (s *MetadataStore) SaveToDisk() error {
 		}
 	}
 	snap.FlatFiles = append([]*model.FileItem(nil), s.filesByTopic[0]...)
+	for _, archive := range s.archives {
+		snap.Archives = append(snap.Archives, archive)
+	}
+	sort.Slice(snap.Archives, func(a, b int) bool {
+		if snap.Archives[a].Name != snap.Archives[b].Name {
+			return snap.Archives[a].Name < snap.Archives[b].Name
+		}
+		return snap.Archives[a].Key() < snap.Archives[b].Key()
+	})
 	s.mu.RUnlock()
 
 	data, err := json.MarshalIndent(snap, "", "  ")
@@ -676,6 +693,13 @@ func (s *MetadataStore) LoadFromDisk() error {
 		s.filesByTopic[0] = append([]*model.FileItem(nil), snap.FlatFiles...)
 		for _, file := range snap.FlatFiles {
 			s.filesByID[file.ID] = file
+		}
+	}
+
+	s.archives = make(map[string]*model.SplitArchive, len(snap.Archives))
+	for _, archive := range snap.Archives {
+		if archive != nil {
+			s.archives[archive.Key()] = archive
 		}
 	}
 
