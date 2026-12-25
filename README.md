@@ -1,4 +1,9 @@
-# sgmount: Montaje FUSE de Telegram para Plex Media Server
+# sgmount: Montaje FUSE de supergrupos de Telegram
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
+  <img src="assets/banner-light.svg" alt="sgmount: tu supergrupo de Telegram, montado como carpetas y archivos" width="100%">
+</picture>
 
 `sgmount` es una aplicación contenerizada en Docker escrita en **Go** que monta un sistema de archivos virtual **FUSE** reflejando la estructura de temas (*forum topics*) de un supergrupo de Telegram.
 
