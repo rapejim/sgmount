@@ -210,20 +210,16 @@ Si falta algún permiso, sgmount no arranca y el log indica la carpeta o el fich
 
 ## Despliegue en Unraid
 
-La plantilla de Community Applications está en [`unraid/sgmount.xml`](unraid/sgmount.xml). Para instalarla, añade la URL sin procesar de ese archivo como repositorio de plantillas en Community Applications y busca `sgmount`:
-
-```text
-https://raw.githubusercontent.com/rapejim/sgmount/main/unraid/sgmount.xml
-```
+sgmount está en **Community Applications**. En la pestaña *Apps* de Unraid, busca `sgmount`, pulsa *Install* y rellena la plantilla. Ten preparadas antes las carpetas (paso 1) y la sesión (paso 3), porque el contenedor las necesita para arrancar.
 
 1. **Carpetas:** la plantilla enlaza la carpeta padre elegida (*Mount parent folder*) a `/mnt/host` en lectura/escritura con propagación `rshared`, y el montaje aparece en su subcarpeta `media`: con el valor inicial, `/mnt/user/sgmount/media`. Esa carpeta padre debe ser exclusiva de sgmount (no uses `/mnt/user` directamente). La caché se guarda en `/mnt/user/appdata/sgmount/cache`. El proceso corre como `99:100`, así que la carpeta padre, la de caché y la de secretos deben pertenecer a `99:100`.
 2. **Credenciales:** rellena `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` y `TELEGRAM_CHAT_ID`.
 3. **Sesión:** la plantilla monta en solo lectura la carpeta de secretos (`/mnt/user/appdata/sgmount/secrets` → `/secrets`). Guarda en ella la sesión en un fichero `telegram_session` con permisos `0600` (ver [Generación de la sesión](#generación-de-la-sesión-de-usuario)) y pon `/secrets/telegram_session` en *Telegram user session file*.
 4. *Opcional:* guarda los tokens de los [bots ayudantes](#bots-ayudantes) en `/secrets/telegram_bot_tokens` y pon esa ruta en *Helper bot tokens file*.
-5. **`PUID` y `PGID`:** propietario y grupo que FUSE reporta para los archivos montados. La plantilla propone `99` (`nobody`) y `100` (`users`), los habituales en Unraid; cámbialos si tu Plex usa otros.
-6. **Plex:** en su contenedor, enlaza `/mnt/user/sgmount/media` con *Access Mode* **Read Only - Slave**.
+5. **`PUID` y `PGID`:** propietario y grupo que FUSE reporta para los archivos montados. La plantilla propone `99` (`nobody`) y `100` (`users`), los habituales en Unraid; cámbialos si la aplicación que lee el montaje (Plex, Jellyfin...) usa otros.
+6. **Plex, Jellyfin u otra aplicación:** en su contenedor, enlaza `/mnt/user/sgmount/media` con *Access Mode* **Read Only - Slave**.
 
-La plantilla usa `rapejim/sgmount:latest` (la última release; ver [Versiones e imágenes publicadas](#versiones-e-imágenes-publicadas)) y ya incluye lo necesario para FUSE (`/dev/fuse`, `SYS_ADMIN` y `apparmor:unconfined`).
+La [plantilla](unraid/sgmount.xml) usa `rapejim/sgmount:latest` (la última release; ver [Versiones e imágenes publicadas](#versiones-e-imágenes-publicadas)) y ya incluye lo necesario para FUSE (`/dev/fuse`, `SYS_ADMIN` y `apparmor:unconfined`).
 
 ---
 
