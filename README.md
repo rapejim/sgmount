@@ -32,6 +32,7 @@ Cada tema del chat se proyecta como una carpeta en el sistema de archivos, y den
 - [Usar sgmount sin Docker](#usar-sgmount-sin-docker)
 - [Versiones e imágenes publicadas](#versiones-e-imágenes-publicadas)
 - [Desarrollo](#desarrollo)
+- [Licencia](#licencia)
 
 ---
 
@@ -555,3 +556,9 @@ Secretos a configurar en el repositorio de GitHub:
 - `DOCKER_PASSWORD`: Token de acceso de Docker Hub (PAT).
 - `TELEGRAM_TO`: ID de chat o usuario para recibir el informe de compilación.
 - `TELEGRAM_TOKEN`: Bot token de Telegram para enviar la notificación.
+
+---
+
+## Licencia
+
+sgmount se distribuye bajo la [licencia MIT](LICENSE).
