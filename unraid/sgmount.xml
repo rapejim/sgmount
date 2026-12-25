@@ -7,11 +7,21 @@
   <MyIP/>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Support>https://github.com/rapejim/sgmount</Support>
+  <Support>https://github.com/rapejim/sgmount/issues</Support>
   <Project>https://github.com/rapejim/sgmount</Project>
-  <Overview>Montaje FUSE de archivos multimedia de un supergrupo de Telegram. Requiere API ID, API Hash, sesión de usuario (recomendado en un fichero de la carpeta de secretos) y el ID del chat. El montaje aparece en la subcarpeta media de la carpeta padre elegida (por defecto /mnt/user/sgmount/media). El contenedor corre como el usuario sin privilegios 99:100: la carpeta padre del montaje, la de caché y los ficheros de secretos del host deben pertenecer a 99:100 (chown -R 99:100). Si subes CACHE_SIZE_MB, sube también --memory en Extra Parameters. latest es siempre la última release; para fijar una versión, cambia Repository a rapejim/sgmount:X.Y.Z (o a un digest @sha256:...).</Overview>
-  <Category>Tools: Other</Category>
+  <ReadMe>https://github.com/rapejim/sgmount#despliegue-en-unraid</ReadMe>
+  <License>MIT</License>
+  <Overview>Mounts the files of a Telegram supergroup with topics (videos, music, documents...) as a read-only folder, so Plex, Jellyfin or any other app can read them on demand without downloading them first. Each topic becomes a folder, and you choose which file extensions are shown.
+
+Monta los ficheros de un supergrupo de Telegram con temas (vídeos, música, documentos...) como una carpeta de solo lectura, para que Plex, Jellyfin o cualquier otra aplicación los lea bajo demanda sin descargarlos antes. Cada tema es una carpeta, y tú eliges qué extensiones se muestran.
+
+Antes de instalar: necesitas un API ID y un API Hash de my.telegram.org, el ID del supergrupo y un fichero de sesión de usuario (el README explica cómo generarlo). El contenedor corre como 99:100: la carpeta padre del montaje, la de caché y la de secretos deben pertenecer a 99:100 (chown -R 99:100).
+
+El montaje aparece en la subcarpeta media de la carpeta padre elegida (por defecto /mnt/user/sgmount/media). Enlázala en Plex con Access Mode Read Only - Slave.</Overview>
+  <Category>MediaServer:Video MediaServer:Music MediaServer:Other Tools:Utilities</Category>
   <WebUI/>
+  <Requires>API ID y API Hash de Telegram (my.telegram.org), el ID de un supergrupo con temas y un fichero de sesión de usuario generado antes del primer arranque. Consulta el README.</Requires>
+  <ExtraSearchTerms>telegram fuse plex jellyfin streaming mount music documents</ExtraSearchTerms>
   <Icon>https://raw.githubusercontent.com/rapejim/sgmount/main/assets/icon-light.png</Icon>
   <ExtraParams>--cap-drop ALL --cap-add SYS_ADMIN --device /dev/fuse:/dev/fuse --security-opt apparmor:unconfined --read-only --tmpfs /tmp --pids-limit 512 --memory 1536m</ExtraParams>
   <PostArgs/>
