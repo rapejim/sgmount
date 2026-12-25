@@ -1,4 +1,4 @@
-# sgmount: Montaje FUSE de Telegram para Plex Media Server
+# sgmount: Montaje FUSE de supergrupos de Telegram
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
