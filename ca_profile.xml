@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommunityApplications>
+  <Profile>Hi, I'm rapejim, the developer of sgmount, an open source app that mounts the files of a Telegram supergroup (videos, music, documents...) as a folder for Plex, Jellyfin and other apps. / Soy rapejim, desarrollador de sgmount, una aplicación de código abierto que monta los ficheros de un supergrupo de Telegram (vídeos, música, documentos...) como una carpeta para Plex, Jellyfin y otras aplicaciones.</Profile>
+  <Icon>https://raw.githubusercontent.com/rapejim/sgmount/main/assets/icon-light.png</Icon>
+  <WebPage>https://github.com/rapejim</WebPage>
+  <Forum>https://github.com/rapejim/sgmount/issues</Forum>
+</CommunityApplications>
