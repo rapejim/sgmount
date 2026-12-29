@@ -16,6 +16,7 @@ import (
 	"github.com/rapejim/sgmount/internal/cache"
 	"github.com/rapejim/sgmount/internal/config"
 	fusefs "github.com/rapejim/sgmount/internal/fuse"
+	"github.com/rapejim/sgmount/internal/logging"
 	"github.com/rapejim/sgmount/internal/model"
 	"github.com/rapejim/sgmount/internal/runtimeenv"
 	"github.com/rapejim/sgmount/internal/stream"
@@ -50,13 +51,8 @@ func main() {
 	}
 
 	// 2. Configurar Logger Estructurado
-	logLevel := slog.LevelInfo
-	if cfg.DebugLogs {
-		logLevel = slog.LevelDebug
-	}
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel}))
-	slog.SetDefault(logger)
-	slog.Info("Iniciando sgmount (Telegram Supergroup FUSE Mount)...", "version", version, "debug_logs", cfg.DebugLogs)
+	slog.SetDefault(logging.New(os.Stdout, logging.Level(cfg.DebugLogs, cfg.VerboseLogs)))
+	slog.Info("Iniciando sgmount (Telegram Supergroup FUSE Mount)...", "version", version, "debug_logs", cfg.DebugLogs, "verbose_logs", cfg.VerboseLogs)
 	// Los secretos ya están en cfg: se quitan del entorno para que no los
 	// hereden procesos hijos como fusermount.
 	config.ScrubSecretEnv()
@@ -413,7 +409,7 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 		slog.Debug("Resultados de búsqueda por extensión", "extension", extension, "files", len(files))
 		for _, file := range files {
 			if _, topicExists := topicsByID[file.TopicID]; !topicExists {
-				slog.Debug("Mensaje encontrado sin tema incluido", "extension", extension, "topic_id", file.TopicID, "message_id", file.MessageID)
+				logging.Verbose("Mensaje encontrado sin tema incluido", "extension", extension, "topic_id", file.TopicID, "message_id", file.MessageID)
 				continue
 			}
 			if seenFiles[file.ID] == nil {

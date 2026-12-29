@@ -20,6 +20,8 @@ type Config struct {
 	CacheSizeMB int
 	ContentType string
 	DebugLogs   bool
+	// VerboseLogs añade a DebugLogs el detalle de cada lectura; lo incluye.
+	VerboseLogs bool
 	FileUID     uint32
 	FileGID     uint32
 	// Permisos del montaje. Por defecto 0440/0550: solo leen el
@@ -132,6 +134,7 @@ func LoadFromEnv() (*Config, error) {
 	cfg.MaxDownloads = cfg.intEnv("MAX_CONCURRENT_DOWNLOADS", 8, 1, 64)
 	cfg.MediaServers = cfg.boolEnv("TELEGRAM_MEDIA_SERVERS", true)
 	cfg.DebugLogs = cfg.boolEnv("DEBUG_LOGS", false)
+	cfg.VerboseLogs = cfg.boolEnv("VERBOSE_LOGS", false)
 	cfg.FileUID = cfg.uint32Env("PUID")
 	cfg.FileGID = cfg.uint32Env("PGID")
 	cfg.ContentType = strings.ToLower(getEnvOrDefault("CONTENT_TYPE", "shows"))
