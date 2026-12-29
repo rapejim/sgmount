@@ -399,10 +399,10 @@ func (c *Client) readFloodDeadline(ctx context.Context) time.Time {
 func (c *Client) fetchChunkAt(ctx context.Context, file *model.FileItem, partIndex, chunkSize int, loc *helperLocation) ([]byte, error) {
 	if c.isHelper {
 		// Las lecturas pasan por delante de la precarga (que no admite esperas).
-		if err := c.chunkSlot.acquire(ctx, floodwait.WaitAllowed(ctx)); err != nil {
+		if err := c.chunkSlot.acquire(ctx, floodwait.WaitAllowed(ctx), c.downloadParallelism(file.DCID)); err != nil {
 			return nil, err
 		}
-		defer c.chunkSlot.release()
+		defer func() { c.chunkSlot.release(c.downloadParallelism(file.DCID)) }()
 	}
 	offset := int64(partIndex) * int64(chunkSize)
 	req := &tg.UploadGetFileRequest{Location: &tg.InputDocumentFileLocation{ID: loc.id, AccessHash: loc.accessHash, FileReference: loc.fileReference}, Offset: offset, Limit: chunkSize}
@@ -502,7 +502,8 @@ func (c *Client) downloaderName() string {
 //  2. Al superarlo, se reenvía a un bot y, mientras llega la copia, el chunk
 //     lo descarga el Userbot para no hacer esperar a la lectura.
 //  3. Se añade otro bot solo si llega una petición, todos los bots con copia
-//     están ocupados descargando ese fichero y han pasado
+//     no admiten más descargas de ese fichero a la vez
+//     (downloadParallelism) y han pasado
 //     config.BotHelperScaleInterval desde que llegó la última copia.
 //
 // Los fallos se tratan según su causa:
@@ -754,7 +755,7 @@ func (c *Client) chooseHelper(file *model.FileItem, state *helperFileState, urge
 			best = bot
 		}
 	}
-	if best != nil && state.busy[best] == 0 {
+	if best != nil && state.busy[best] < best.downloadParallelism(file.DCID) {
 		state.busy[best]++
 		return best, state.locations[best]
 	}

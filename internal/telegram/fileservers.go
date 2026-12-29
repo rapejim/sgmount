@@ -28,6 +28,11 @@ const (
 	// maxConnResends son los reenvíos de un chunk cuya conexión se cerró antes
 	// de pedirlo por los servidores normales.
 	maxConnResends = 4
+	// fileServersParallelism son los chunks de un fichero que una cuenta
+	// descarga a la vez por los servidores de ficheros. gotd admite 8 por
+	// cuenta (2 conexiones con 4 peticiones): la mitad deja sitio a las
+	// lecturas y a otros ficheros.
+	fileServersParallelism = 4
 )
 
 // connResendPause es la espera antes del primer reenvío de un chunk cuya
@@ -80,6 +85,16 @@ func (f *fileServers) active(dc int) bool {
 	return !time.Now().Before(f.pausedUntil)
 }
 
+// downloadParallelism es cuántos chunks de dc conviene que descargue esta cuenta
+// a la vez. Por los servidores normales, uno: más peticiones no aumentan la
+// velocidad y provocan FLOOD_WAIT.
+func (c *Client) downloadParallelism(dc int) int {
+	if c.files.active(dc) && c.files.available(dc) && c.floodGate.Remaining() == 0 {
+		return fileServersParallelism
+	}
+	return 1
+}
+
 // fail pausa los servidores de ficheros y devuelve la pausa. Los fallos de
 // peticiones simultáneas cuentan como uno: devuelve 0 si ya estaban en pausa.
 func (f *fileServers) fail() time.Duration {
@@ -129,7 +144,7 @@ func (c *Client) uploadGetFile(ctx context.Context, dc int, req *tg.UploadGetFil
 		res, err := c.getFromFileServers(ctx, dc, req)
 		if err == nil {
 			if c.files.succeed(dc) {
-				slog.Info("Descargando de Telegram", "quien", c.downloaderName(), "dc", dc, "servidores_de_ficheros", c.files.available == nil || c.files.available(dc))
+				slog.Info("Descargando de Telegram", "quien", c.downloaderName(), "dc", dc, "servidores_de_ficheros", c.files.available(dc))
 			}
 			return res, nil
 		}
