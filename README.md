@@ -88,7 +88,7 @@ Con las variables de esta tabla basta para la mayoría de instalaciones. Las dem
 | `EXCLUDE_TOPIC_IDS` | *Vacío* | IDs numéricos de temas a excluir separados por comas (ej: `1,2`). |
 | `EXCLUDE_TOPIC_NAMES` | *Vacío* | Nombres de temas a excluir (ej: `General,Normas,Spam`). |
 | `INCLUDE_EXTENSIONS` | `.mkv` | Extensiones permitidas separadas por comas (ej: `.mkv,.mp4`). Para ver directamente los ficheros guardados en zips partidos, ver [Ficheros dentro de zips partidos](#ficheros-dentro-de-zips-partidos). |
-| `POLL_INTERVAL_MINUTES` | `30` | Minutos entre comprobaciones de cambios en el grupo (1–1440). Ver [Cómo se actualiza la biblioteca](#cómo-se-actualiza-la-biblioteca). |
+| `POLL_INTERVAL_MINUTES` | `5` | Minutos entre comprobaciones de cambios en el grupo (1–1440). Ver [Cómo se actualiza la biblioteca](#cómo-se-actualiza-la-biblioteca). |
 
 > Hay más variables (rutas, permisos, precarga, descargas simultáneas, esperas por `FLOOD_WAIT` y trazas de depuración) en [Variables avanzadas](#variables-avanzadas). No suele hacer falta tocarlas.
 

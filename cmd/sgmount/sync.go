@@ -25,7 +25,7 @@ import (
 const fullSyncInterval = 12 * time.Hour
 
 // failedCycleRetry es cuánto se espera para repetir un ciclo que ha fallado, si
-// no toca antes otro. Tras un FLOOD_WAIT largo se respeta el intervalo normal.
+// no toca antes otro.
 const failedCycleRetry = 5 * time.Minute
 
 // searchCheckpointVersion cambia cuando un progreso guardado por otra versión
@@ -111,9 +111,15 @@ func (l *librarySync) run(ctx context.Context, interval time.Duration) {
 }
 
 // nextCycleDelay devuelve cuánto esperar tras un ciclo que terminó con err.
+// Tras un FLOOD_WAIT que no se ha esperado, nunca es menos de lo que pedía
+// Telegram: repetir antes la petición solo recibiría otro.
 func nextCycleDelay(interval time.Duration, err error) time.Duration {
-	if err == nil || errors.Is(err, floodwait.ErrExceeded) {
+	if err == nil {
 		return interval
+	}
+	var flood *floodwait.Error
+	if errors.As(err, &flood) {
+		return max(interval, flood.Wait)
 	}
 	return min(interval, failedCycleRetry)
 }
