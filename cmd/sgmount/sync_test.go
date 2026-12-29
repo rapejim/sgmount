@@ -266,6 +266,49 @@ func TestFullSyncOnlyWhenNeeded(t *testing.T) {
 	requireCalls(t, g, fullCalls...)
 }
 
+func TestFailedChangesSpaceOutFullSyncs(t *testing.T) {
+	g := newFakeGroup()
+	g.addTopic(5, "Serie")
+	g.post(10, 5, 100, "uno.mkv")
+	l := newTestSync(g, t.TempDir(), false)
+	mustCycle(t, l)
+	g.calls = nil
+
+	failedCycle := func(want ...string) {
+		t.Helper()
+		if err := l.cycle(context.Background()); !errors.Is(err, errChangesFailed) {
+			t.Fatalf("error: %v", err)
+		}
+		requireCalls(t, g, want...)
+	}
+	g.changesErr = errors.New("respuesta desconocida")
+	g.onSearch = func() { time.Sleep(10 * time.Millisecond) }
+	failedCycle(append([]string{"cambios"}, fullCalls...)...)
+	if wait := time.Until(l.nextFallback); wait < 50*time.Millisecond {
+		t.Fatalf("espera de %s tras la búsqueda", wait)
+	}
+	l.nextFallback = time.Now().Add(time.Hour)
+	g.post(11, 5, 101, "dos.mkv")
+	failedCycle("cambios")
+
+	// Pasada la espera, busca otra vez y no se pierde nada.
+	l.nextFallback = time.Now()
+	failedCycle(append([]string{"cambios"}, fullCalls...)...)
+	if got := tree(l.store, false); !strings.Contains(got, "dos.mkv") {
+		t.Fatalf("montaje: %s", got)
+	}
+
+	// Durante la espera, los cambios se recogen en cuanto vuelven a llegar.
+	l.nextFallback = time.Now().Add(time.Hour)
+	g.changesErr = nil
+	g.post(12, 5, 102, "tres.mkv")
+	mustCycle(t, l)
+	requireCalls(t, g, "cambios")
+	if got := tree(l.store, false); !strings.Contains(got, "tres.mkv") {
+		t.Fatalf("montaje: %s", got)
+	}
+}
+
 func TestFullSyncAddsChangesMadeMeanwhile(t *testing.T) {
 	g := newFakeGroup()
 	g.addTopic(5, "Serie")
@@ -359,4 +402,25 @@ func captureResync(t *testing.T) (int, string) {
 	var out bytes.Buffer
 	_, _ = io.Copy(&out, r)
 	return code, out.String()
+}
+
+func TestFailedChangesStillIndexArchives(t *testing.T) {
+	g := newFakeGroup()
+	g.addTopic(5, "Película")
+	g.post(10, 5, 100, "peli.zip.001")
+	g.post(11, 5, 101, "peli.zip.002")
+	g.changesErr = errors.New("respuesta desconocida")
+	l := newTestSync(g, t.TempDir(), false)
+	l.extensions = []string{".001", ".002"}
+	fetched := 0
+	l.fetchArchive = func(context.Context, *model.FileItem, int, int) ([]byte, error) {
+		fetched++
+		return nil, errors.New("sin datos")
+	}
+	if err := l.cycle(context.Background()); !errors.Is(err, errChangesFailed) {
+		t.Fatalf("error: %v", err)
+	}
+	if fetched == 0 {
+		t.Fatal("no se ha intentado analizar el zip partido")
+	}
 }

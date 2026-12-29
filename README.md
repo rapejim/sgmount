@@ -412,6 +412,7 @@ La búsqueda completa se repite:
 - cada 12 horas, como repaso;
 - si cambias el grupo, el tipo de contenido, las extensiones o los temas excluidos;
 - si Telegram ya no puede dar los cambios porque hay demasiados acumulados;
+- si no se pueden obtener los cambios por otro motivo; si el fallo continúa, espera entre una búsqueda y otra unas 10 veces lo que tardó, y sigue probando los cambios en cada ciclo;
 - cuando la pides tú.
 
 Para pedirla, con el contenedor en marcha:

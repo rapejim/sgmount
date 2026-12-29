@@ -28,6 +28,16 @@ const fullSyncInterval = 12 * time.Hour
 // no toca antes otro.
 const failedCycleRetry = 5 * time.Minute
 
+// fallbackSearchFactor separa las búsquedas completas que sustituyen a una
+// sincronización por cambios fallida: tras cada una se espera este múltiplo de
+// lo que duró. Si el fallo persiste, una biblioteca pequeña sigue buscando en
+// cada ciclo y una grande no se pasa el día buscando.
+const fallbackSearchFactor = 10
+
+// errChangesFailed indica que el índice es coherente, pero le faltan los últimos
+// cambios del grupo.
+var errChangesFailed = errors.New("no se pudieron aplicar los cambios del grupo")
+
 // searchCheckpointVersion cambia cuando un progreso guardado por otra versión
 // ya no sirve para continuar.
 const searchCheckpointVersion = 3
@@ -53,6 +63,9 @@ type librarySync struct {
 	fetchArchive splitzip.Fetcher
 	// searchPause separa las búsquedas de dos extensiones.
 	searchPause time.Duration
+	// nextFallback es cuándo se puede repetir la búsqueda completa si siguen
+	// fallando los cambios.
+	nextFallback time.Time
 
 	mu        sync.Mutex
 	busy      bool
@@ -156,18 +169,20 @@ func (l *librarySync) cycle(ctx context.Context) error {
 		point.FullSyncAt = 0
 		l.store.SetSyncPoint(point)
 	}
-	if err := l.syncFiles(ctx); err != nil {
+	err := l.syncFiles(ctx)
+	if err != nil && !errors.Is(err, errChangesFailed) {
 		return err
 	}
 	if l.fetchArchive == nil {
-		return nil
+		return err
 	}
-	return indexArchives(ctx, l.store, l.fetchArchive)
+	return errors.Join(err, indexArchives(ctx, l.store, l.fetchArchive))
 }
 
 // syncFiles aplica los cambios desde la última sincronización, o hace una
 // búsqueda completa si toca o si no se pueden obtener.
 func (l *librarySync) syncFiles(ctx context.Context) error {
+	fallback := false
 	if reason := l.fullSyncReason(time.Now()); reason != "" {
 		slog.Info("Búsqueda completa de la biblioteca", "motivo", reason)
 	} else {
@@ -175,10 +190,21 @@ func (l *librarySync) syncFiles(ctx context.Context) error {
 		if err == nil || ctx.Err() != nil || errors.Is(err, floodwait.ErrExceeded) {
 			return err
 		}
+		// Demasiados cambios no es un fallo: solo se resuelve buscando.
+		if !errors.Is(err, telegram.ErrTooManyChanges) {
+			if time.Now().Before(l.nextFallback) {
+				return fmt.Errorf("%w (búsqueda completa en espera hasta las %s): %w", errChangesFailed, l.nextFallback.Format(time.TimeOnly), err)
+			}
+			fallback = true
+		}
 		slog.Warn("No se pudieron aplicar los cambios de Telegram; se hace una búsqueda completa", "err", err)
 	}
+	started := time.Now()
 	if err := l.fullSync(ctx); err != nil {
 		return err
+	}
+	if fallback {
+		l.nextFallback = time.Now().Add(fallbackSearchFactor * time.Since(started))
 	}
 	// La búsqueda corresponde al momento en que empezó: se añade lo ocurrido
 	// mientras duraba, o desde que se interrumpió.
@@ -194,6 +220,9 @@ func (l *librarySync) syncFiles(ctx context.Context) error {
 		point.Point = 0
 		l.store.SetSyncPoint(point)
 		return l.store.SaveToDisk()
+	}
+	if err != nil && ctx.Err() == nil && !errors.Is(err, floodwait.ErrExceeded) {
+		return fmt.Errorf("%w: %w", errChangesFailed, err)
 	}
 	return err
 }
