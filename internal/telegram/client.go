@@ -21,13 +21,14 @@ import (
 
 	"github.com/rapejim/sgmount/internal/config"
 	"github.com/rapejim/sgmount/internal/floodwait"
+	"github.com/rapejim/sgmount/internal/logging"
 	"github.com/rapejim/sgmount/internal/model"
 )
 
 func logTelegramRequest[T any](method string, attributes []any, request func() (T, error)) (T, error) {
 	started := time.Now()
 	startFields := append([]any{"method", method}, attributes...)
-	slog.Debug("Iniciando petición MTProto", startFields...)
+	logging.Verbose("Iniciando petición MTProto", startFields...)
 
 	result, err := request()
 	finishFields := append([]any{"method", method, "duration", time.Since(started)}, attributes...)
@@ -417,7 +418,7 @@ func (c *Client) FetchTopics(ctx context.Context) ([]*model.Topic, error) {
 			return nil, fmt.Errorf("paginación de temas de foro estancada en cursor %v", cursor)
 		}
 		seenCursors[cursor] = struct{}{}
-		slog.Debug("Solicitando página de temas de Telegram", "pagina", page+1, "offset_topic", offsetTopic, "offset_id", offsetID, "offset_date", offsetDate, "limit", pageSize)
+		logging.Verbose("Solicitando página de temas de Telegram", "pagina", page+1, "offset_topic", offsetTopic, "offset_id", offsetID, "offset_date", offsetDate, "limit", pageSize)
 
 		topicsRes, err := logTelegramRequest("channels.getForumTopics", []any{"page", page + 1, "offset_topic", offsetTopic, "offset_id", offsetID, "offset_date", offsetDate, "limit", pageSize}, func() (*tg.MessagesForumTopics, error) {
 			return c.rawAPI.MessagesGetForumTopics(ctx, &tg.MessagesGetForumTopicsRequest{

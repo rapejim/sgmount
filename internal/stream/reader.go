@@ -13,6 +13,7 @@ import (
 
 	"github.com/rapejim/sgmount/internal/cache"
 	"github.com/rapejim/sgmount/internal/floodwait"
+	"github.com/rapejim/sgmount/internal/logging"
 	"github.com/rapejim/sgmount/internal/model"
 )
 
@@ -190,7 +191,7 @@ func (r *FileReader) ReadAtAccess(ctx context.Context, p []byte, offset int64, a
 func (r *FileReader) readAt(ctx context.Context, p []byte, offset int64) (totalRead int, readErr error) {
 	started := time.Now()
 	ctx = floodwait.WithStart(ctx, started)
-	slog.Debug("Solicitud de lectura de archivo", "file_name", r.file.FileName, "file_id", r.file.ID, "offset", offset, "requested_bytes", len(p))
+	logging.Verbose("Solicitud de lectura de archivo", "file_name", r.file.FileName, "file_id", r.file.ID, "offset", offset, "requested_bytes", len(p))
 	// currentChunk es el chunk que espera la lectura, para los avisos.
 	var currentChunk atomic.Int64
 	currentChunk.Store(-1)
@@ -202,7 +203,7 @@ func (r *FileReader) readAt(ctx context.Context, p []byte, offset int64) (totalR
 	defer func() {
 		stuck.Stop()
 		duration := time.Since(started)
-		slog.Debug("Lectura de archivo completada", "file_name", r.file.FileName, "file_id", r.file.ID, "offset", offset, "requested_bytes", len(p), "read_bytes", totalRead, "duration", duration, "err", readErr)
+		logging.Verbose("Lectura de archivo completada", "file_name", r.file.FileName, "file_id", r.file.ID, "offset", offset, "requested_bytes", len(p), "read_bytes", totalRead, "duration", duration, "err", readErr)
 		if duration >= slowReadThreshold {
 			if errors.Is(readErr, floodwait.ErrExceeded) {
 				// FUSE ya lo registra en WARN al responder EIO.
@@ -282,7 +283,7 @@ func (r *FileReader) getOrFetchChunk(ctx context.Context, partIndex int) ([]byte
 	for {
 		// 1. Revisar caché
 		if data, ok := r.cache.Get(r.file.ID, partIndex); ok {
-			slog.Debug("Chunk servido desde caché", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "bytes", len(data))
+			logging.Verbose("Chunk servido desde caché", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "bytes", len(data))
 			return data, nil
 		}
 
@@ -297,19 +298,19 @@ func (r *FileReader) getOrFetchChunk(ctx context.Context, partIndex int) ([]byte
 		}
 		r.inflightMu.Unlock()
 
-		slog.Debug("Esperando descarga compartida de chunk", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex)
+		logging.Verbose("Esperando descarga compartida de chunk", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex)
 		select {
 		case <-flight.done: // La descarga en curso terminó
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 		if data, ok := r.cache.Get(r.file.ID, partIndex); ok {
-			slog.Debug("Chunk compartido disponible en caché", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "bytes", len(data))
+			logging.Verbose("Chunk compartido disponible en caché", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "bytes", len(data))
 			return data, nil
 		}
 		if flight.err == nil {
 			if flight.data != nil {
-				slog.Debug("Chunk compartido recibido del líder", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "bytes", len(flight.data))
+				logging.Verbose("Chunk compartido recibido del líder", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "bytes", len(flight.data))
 				return flight.data, nil
 			}
 			// El líder terminó sin error pero sin datos utilizables: se reintenta
@@ -317,14 +318,14 @@ func (r *FileReader) getOrFetchChunk(ctx context.Context, partIndex int) ([]byte
 			continue
 		}
 		if isCancellation(flight.err) && ctx.Err() == nil {
-			slog.Debug("El líder de la descarga compartida se canceló; se reintenta", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex)
+			logging.Verbose("El líder de la descarga compartida se canceló; se reintenta", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex)
 			continue
 		}
 		if errors.Is(flight.err, errPrefetchSkipped) && !isPrefetch(ctx) {
 			continue
 		}
 		if floodwait.RetryableBy(ctx, flight.err) {
-			slog.Debug("El líder de la descarga compartida era una precarga que no esperó un FLOOD_WAIT; se reintenta", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex)
+			logging.Verbose("El líder de la descarga compartida era una precarga que no esperó un FLOOD_WAIT; se reintenta", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex)
 			continue
 		}
 		return nil, flight.err
@@ -369,7 +370,7 @@ func (r *FileReader) fetchAndStore(ctx context.Context, partIndex int, flight *i
 
 	// 4. Descargar desde Telegram vía MTProto
 	started := time.Now()
-	slog.Debug("Solicitando chunk a Telegram", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "chunk_size", r.chunkSize)
+	logging.Verbose("Solicitando chunk a Telegram", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "chunk_size", r.chunkSize)
 	data, err := r.fetcher(ctx, r.file, partIndex, r.chunkSize)
 	fetched = true
 	if err != nil {
@@ -388,7 +389,7 @@ func (r *FileReader) fetchAndStore(ctx context.Context, partIndex int, flight *i
 
 	// 5. Guardar en caché LRU
 	r.cache.Put(r.file.ID, partIndex, data)
-	slog.Debug("Chunk descargado y guardado en caché", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "bytes", len(data), "duration", time.Since(started))
+	logging.Verbose("Chunk descargado y guardado en caché", "file_name", r.file.FileName, "file_id", r.file.ID, "part_index", partIndex, "bytes", len(data), "duration", time.Since(started))
 	return data, nil
 }
 
@@ -459,7 +460,7 @@ func (r *FileReader) prefetchNextChunks(startPart, window int) {
 			r.logPrefetchPanic(recovered)
 		}
 	}()
-	slog.Debug("Iniciando precarga de chunks", "file_name", r.file.FileName, "file_id", r.file.ID, "start_part", startPart, "prefetch_chunks", window)
+	logging.Verbose("Iniciando precarga de chunks", "file_name", r.file.FileName, "file_id", r.file.ID, "start_part", startPart, "prefetch_chunks", window)
 	totalParts := int((r.file.FileSize + int64(r.chunkSize) - 1) / int64(r.chunkSize))
 	var targets []int
 	for i := 0; i < window; i++ {
@@ -488,7 +489,7 @@ func (r *FileReader) prefetchNextChunks(startPart, window int) {
 	if workers == 1 {
 		for _, targetPart := range targets {
 			if _, err := r.getOrFetchChunk(prefetchContext(context.Background()), targetPart); err != nil {
-				slog.Debug("Error durante prefetching de chunk", "file", r.file.FileName, "part", targetPart, "err", err)
+				logging.Verbose("Error durante prefetching de chunk", "file", r.file.FileName, "part", targetPart, "err", err)
 				break
 			}
 		}
@@ -515,7 +516,7 @@ func (r *FileReader) prefetchNextChunks(startPart, window int) {
 			}()
 			for targetPart := range targetChan {
 				if _, err := r.getOrFetchChunk(ctx, targetPart); err != nil {
-					slog.Debug("Error durante prefetching de chunk", "file", r.file.FileName, "part", targetPart, "err", err)
+					logging.Verbose("Error durante prefetching de chunk", "file", r.file.FileName, "part", targetPart, "err", err)
 					cancel()
 					return
 				}
