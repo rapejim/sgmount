@@ -786,7 +786,6 @@ func (c *Client) searchRemainingPages(ctx context.Context, extension string, fro
 			return nil, fmt.Errorf("búsqueda de %s devolvió una página sin mensajes paginables", extension)
 		}
 		received += len(page.messages)
-		slog.Debug("Página de búsqueda recibida", "extension", extension, "desde", from, "hasta", to, "messages", len(page.messages), "files", len(files), "total", page.count, "oldest_message_id", offsetID)
 		if _, repeated := seenOffsets[offsetID]; repeated {
 			return nil, fmt.Errorf("paginación de búsqueda de %s estancada en offset_id=%d", extension, offsetID)
 		}
