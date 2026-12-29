@@ -499,3 +499,19 @@ func (c *Config) uint32Env(key string) uint32 {
 	}
 	return uint32(i)
 }
+
+// LibraryKey identifica lo que decide qué ficheros forman la biblioteca. Si
+// cambia, el índice guardado no sirve de base y hay que rehacerlo.
+func (c *Config) LibraryKey() string {
+	topicIDs := make([]int, 0, len(c.ExcludeTopicIDs))
+	for id := range c.ExcludeTopicIDs {
+		topicIDs = append(topicIDs, id)
+	}
+	sort.Ints(topicIDs)
+	topicNames := make([]string, 0, len(c.ExcludeTopicNames))
+	for name := range c.ExcludeTopicNames {
+		topicNames = append(topicNames, name)
+	}
+	sort.Strings(topicNames)
+	return fmt.Sprintf("%d|%s|%q|%v|%q", c.ChatID, c.ContentType, c.IncludedExtensions(), topicIDs, topicNames)
+}

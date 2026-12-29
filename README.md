@@ -41,7 +41,7 @@ Cada tema del chat se proyecta como una carpeta en el sistema de archivos, y den
 - 📁 **Estructura automática en árbol:** cada tema del foro que contenga archivos multimedia compatibles se expone como una carpeta (o, con `CONTENT_TYPE=movies`, como películas sueltas). Los temas sin archivos compatibles no aparecen, y una carpeta que se queda vacía se elimina sola. Los nombres se [sanean](#nombres-de-carpetas-y-ficheros) para que Plex los lea sin problemas.
 - ⚡ **Streaming por chunks MTProto:** lecturas aleatorias (*seeking*) optimizadas para reproductores multimedia, con precarga cuando se reproduce de forma secuencial.
 - 🚀 **Caché de chunks y de metadatos:** los listados y atributos se sirven desde caché local, así que el escáner de Plex no genera peticiones repetidas a Telegram y los ficheros [no desaparecen](#qué-ve-plex-cuando-telegram-limita-las-descargas-flood_wait) aunque Telegram limite las descargas.
-- 🛡️ **Prevención de `FLOOD_WAIT`:** sincronización periódica espaciada, límite de descargas simultáneas y esperas acotadas para no dejar el montaje colgado.
+- 🛡️ **Prevención de `FLOOD_WAIT`:** sincronización que solo pide [los cambios](#cómo-se-actualiza-la-biblioteca), límite de descargas simultáneas y esperas acotadas para no dejar el montaje colgado.
 - 👥 **Bots ayudantes opcionales:** reparten las descargas de las reproducciones entre varias cuentas para esquivar los límites de Telegram. Ver [Bots ayudantes](#bots-ayudantes).
 - 📦 **Zips partidos sin extraer:** muestra los ficheros guardados sin comprimir en zips partidos (`.zip.001`, `.zip.002`...) como si fueran ficheros normales. Ver [Ficheros dentro de zips partidos](#ficheros-dentro-de-zips-partidos).
 - 🚫 **Filtros de exclusión:** excluye temas por ID o por nombre.
@@ -88,7 +88,7 @@ Con las variables de esta tabla basta para la mayoría de instalaciones. Las dem
 | `EXCLUDE_TOPIC_IDS` | *Vacío* | IDs numéricos de temas a excluir separados por comas (ej: `1,2`). |
 | `EXCLUDE_TOPIC_NAMES` | *Vacío* | Nombres de temas a excluir (ej: `General,Normas,Spam`). |
 | `INCLUDE_EXTENSIONS` | `.mkv` | Extensiones permitidas separadas por comas (ej: `.mkv,.mp4`). Para ver directamente los ficheros guardados en zips partidos, ver [Ficheros dentro de zips partidos](#ficheros-dentro-de-zips-partidos). |
-| `POLL_INTERVAL_MINUTES` | `30` | Minutos entre comprobaciones periódicas de nuevos archivos (1–1440). |
+| `POLL_INTERVAL_MINUTES` | `30` | Minutos entre comprobaciones de cambios en el grupo (1–1440). Ver [Cómo se actualiza la biblioteca](#cómo-se-actualiza-la-biblioteca). |
 
 > Hay más variables (rutas, permisos, precarga, descargas simultáneas, esperas por `FLOOD_WAIT` y trazas de depuración) en [Variables avanzadas](#variables-avanzadas). No suele hacer falta tocarlas.
 
@@ -295,7 +295,7 @@ Solo hace falta tocarlas para adaptar sgmount a un entorno concreto (rutas, perm
 | `TELEGRAM_STRING_SESSION` | *Vacío* | Alternativa menos segura a `TELEGRAM_STRING_SESSION_FILE`: la sesión de usuario en una variable de entorno, visible con `docker inspect`. Funciona, pero se registra un aviso recomendando el fichero. Ver [Usar la sesión en una variable de entorno](#usar-la-sesión-en-una-variable-de-entorno). |
 | `TELEGRAM_BOT_TOKENS` | *Vacío* | Alternativa menos segura a `TELEGRAM_BOT_TOKENS_FILE`: tokens de bots ayudantes separados por comas. |
 | `MOUNT_PATH` | `/mnt/host/media` | Ruta, dentro del contenedor, donde se monta el sistema FUSE. Por defecto es la subcarpeta `media` de la carpeta padre que se enlaza en `/mnt/host` (ver [Montaje colgado](#montaje-colgado-transport-endpoint-is-not-connected)). |
-| `CACHE_DIR` | `/cache` | Ruta para guardar `metadata.json` y el progreso temporal de sincronización (`search_progress.json`). |
+| `CACHE_DIR` | `/cache` | Ruta para guardar `metadata.json` (la lista de ficheros y el punto hasta el que está al día) y el progreso de una búsqueda completa sin terminar (`search_progress.json`). |
 | `FILE_MODE` | `0440` | Permisos (octal) de los archivos del montaje. Con `PUID` y `PGID` a `0` el valor por defecto es `0444`. |
 | `DIR_MODE` | `0550` | Permisos (octal) de las carpetas del montaje. Con `PUID` y `PGID` a `0` el valor por defecto es `0555`. |
 | `PREFETCH_CHUNKS` | `16` | Máximo de chunks (de 1 MB) contiguos a precargar (0–64). Solo se precarga cuando un descriptor lleva al menos 2 chunks leídos seguidos, y la ventana crece con la racha hasta este valor: las lecturas aleatorias (como las de ffprobe al escanear) no precargan. |
@@ -369,7 +369,7 @@ sgmount necesita montar un sistema FUSE y compartirlo con el host, lo que exige 
 
 - **El proceso no es root ni tiene capacidades.** Corre como el usuario `99:100` de la imagen (ver [Compilar la imagen](#compilar-la-imagen) para usar otro). El montaje lo hace `fusermount3`, un programa setuid del paquete `fuse3` que solo sabe montar y desmontar FUSE; es el único que aprovecha `SYS_ADMIN`.
 - **`cap_drop: ALL` + `cap_add: SYS_ADMIN`**: ninguna otra capacidad.
-- **Sistema de ficheros de solo lectura** (`read_only`, con `/tmp` en memoria): sgmount solo escribe en `/cache`.
+- **Sistema de ficheros de solo lectura** (`read_only`, con `/tmp` en memoria): sgmount solo escribe en `/cache`, y en `/tmp` el socket de la orden `sgmount resync`.
 - **Límites** de procesos (`pids_limit: 512`) y de memoria (`mem_limit: 1536m`). La caché de chunks vive en RAM (`CACHE_SIZE_MB`): si la subes, sube también el límite. sgmount fija `GOMEMLIMIT` al 80 % del límite del contenedor (salvo que definas `GOMEMLIMIT`), para que Go libere memoria antes de que el kernel lo mate por falta de memoria.
 
 **Lo que no se puede endurecer más, y por qué:**
@@ -400,6 +400,27 @@ sudo fusermount3 -uz /ruta/del/montaje || sudo umount -l /ruta/del/montaje
 ---
 
 ## sgmount y Plex en detalle
+
+### Cómo se actualiza la biblioteca
+
+La primera vez, sgmount recorre todo el grupo. Después, cada `POLL_INTERVAL_MINUTES` pide a Telegram solo lo que ha cambiado: ficheros nuevos, editados y borrados, y temas renombrados o eliminados. Si no hay novedades, es una sola petición.
+
+El punto hasta el que está al día se guarda en `metadata.json`, así que reiniciar o recrear el contenedor no obliga a recorrer el grupo otra vez mientras conserves la carpeta de caché.
+
+La búsqueda completa se repite:
+
+- cada 12 horas, como repaso;
+- si cambias el grupo, el tipo de contenido, las extensiones o los temas excluidos;
+- si Telegram ya no puede dar los cambios porque hay demasiados acumulados;
+- cuando la pides tú.
+
+Para pedirla, con el contenedor en marcha:
+
+```bash
+docker exec sgmount sgmount resync
+```
+
+Desde la consola del contenedor basta con `sgmount resync`. El montaje sigue funcionando mientras tanto. Si ya hay una sincronización en curso, la búsqueda completa espera a que termine.
 
 ### Qué ve Plex cuando Telegram limita las descargas (`FLOOD_WAIT`)
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 
 	"github.com/rapejim/sgmount/internal/config"
 	"github.com/rapejim/sgmount/internal/floodwait"
@@ -247,6 +249,33 @@ func TestRetryFloodWaitRetriesWithinBudget(t *testing.T) {
 	if err != nil || got != 7 || calls != 3 {
 		t.Fatalf("retryFloodWait() = (%d, %v) tras %d llamadas, se esperaba (7, nil) tras 3", got, err, calls)
 	}
+}
+
+func TestRetryFloodWaitRepeatsAfterServerError(t *testing.T) {
+	shortServerErrorBackoff(t)
+	for _, tc := range []struct {
+		failures, calls int
+		ok              bool
+	}{{2, 3, true}, {len(serverErrorBackoff), len(serverErrorBackoff) + 1, true}, {100, len(serverErrorBackoff) + 1, false}} {
+		calls := 0
+		_, err := retryFloodWait(context.Background(), time.Minute, 0, "test", func() (int, error) {
+			calls++
+			if calls <= tc.failures {
+				return 0, fmt.Errorf("rpcDoRequest: %w", tgerr.New(500, "RPC_CALL_FAIL"))
+			}
+			return 7, nil
+		})
+		if (err == nil) != tc.ok || calls != tc.calls {
+			t.Fatalf("con %d fallos: error %v tras %d llamadas, se esperaban %d", tc.failures, err, calls, tc.calls)
+		}
+	}
+}
+
+// shortServerErrorBackoff evita las esperas reales durante un test.
+func shortServerErrorBackoff(t *testing.T) {
+	previous := serverErrorBackoff
+	serverErrorBackoff = make([]time.Duration, len(previous))
+	t.Cleanup(func() { serverErrorBackoff = previous })
 }
 
 func TestRetryFloodWaitPassesThroughOtherErrors(t *testing.T) {
