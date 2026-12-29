@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/rapejim/sgmount/internal/cache"
+	"github.com/rapejim/sgmount/internal/floodwait"
 	"github.com/rapejim/sgmount/internal/model"
 	"github.com/rapejim/sgmount/internal/telegram"
 )
@@ -297,6 +298,23 @@ func TestInterruptedFullSyncIsRepeated(t *testing.T) {
 	// Continúa desde el progreso guardado, sin pedir un punto nuevo.
 	mustCycle(t, l)
 	requireCalls(t, g, "temas", "búsqueda", "cambios")
+}
+
+func TestFailedCycleIsRetriedSooner(t *testing.T) {
+	flood := &floodwait.Error{Wait: time.Hour}
+	for _, tc := range []struct {
+		interval, want time.Duration
+		err            error
+	}{
+		{time.Hour, time.Hour, nil},
+		{time.Hour, failedCycleRetry, errors.New("conexión perdida")},
+		{time.Minute, time.Minute, errors.New("conexión perdida")},
+		{time.Hour, time.Hour, flood},
+	} {
+		if got := nextCycleDelay(tc.interval, tc.err); got != tc.want {
+			t.Fatalf("nextCycleDelay(%s, %v) = %s, se esperaba %s", tc.interval, tc.err, got, tc.want)
+		}
+	}
 }
 
 func TestResyncCommand(t *testing.T) {

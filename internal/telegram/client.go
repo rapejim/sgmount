@@ -18,6 +18,7 @@ import (
 	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/telegram/downloader"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 
 	"github.com/rapejim/sgmount/internal/config"
 	"github.com/rapejim/sgmount/internal/floodwait"
@@ -420,10 +421,12 @@ func (c *Client) FetchTopics(ctx context.Context) ([]*model.Topic, error) {
 		seenCursors[cursor] = struct{}{}
 		logging.Verbose("Solicitando página de temas de Telegram", "pagina", page+1, "offset_topic", offsetTopic, "offset_id", offsetID, "offset_date", offsetDate, "limit", pageSize)
 
-		topicsRes, err := logTelegramRequest("channels.getForumTopics", []any{"page", page + 1, "offset_topic", offsetTopic, "offset_id", offsetID, "offset_date", offsetDate, "limit", pageSize}, func() (*tg.MessagesForumTopics, error) {
-			return c.rawAPI.MessagesGetForumTopics(ctx, &tg.MessagesGetForumTopicsRequest{
-				Peer: &tg.InputPeerChannel{ChannelID: c.channel.ChannelID, AccessHash: c.channel.AccessHash}, OffsetDate: offsetDate, OffsetID: offsetID,
-				OffsetTopic: offsetTopic, Limit: pageSize,
+		topicsRes, err := retryFloodWait(ctx, c.cfg.SyncFloodWaitMax, 0, "lista de temas", func() (*tg.MessagesForumTopics, error) {
+			return logTelegramRequest("channels.getForumTopics", []any{"page", page + 1, "offset_topic", offsetTopic, "offset_id", offsetID, "offset_date", offsetDate, "limit", pageSize}, func() (*tg.MessagesForumTopics, error) {
+				return c.rawAPI.MessagesGetForumTopics(ctx, &tg.MessagesGetForumTopicsRequest{
+					Peer: &tg.InputPeerChannel{ChannelID: c.channel.ChannelID, AccessHash: c.channel.AccessHash}, OffsetDate: offsetDate, OffsetID: offsetID,
+					OffsetTopic: offsetTopic, Limit: pageSize,
+				})
 			})
 		})
 		if err != nil {
@@ -506,6 +509,17 @@ func FloodWaitDuration(err error) (time.Duration, bool) {
 	return time.Duration(seconds) * time.Second, true
 }
 
+// serverErrorBackoff son las esperas entre reintentos cuando Telegram falla por
+// un problema suyo pasajero.
+var serverErrorBackoff = []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second}
+
+// isServerError indica si err es un fallo interno de Telegram (RPC_CALL_FAIL,
+// tiempo agotado...), que suele resolverse repitiendo la petición.
+func isServerError(err error) bool {
+	rpcErr, ok := tgerr.As(err)
+	return ok && (rpcErr.Code >= 500 || rpcErr.Code == -503)
+}
+
 // syncFloodWaitMaxAttempts acota también las cadenas de FLOOD_WAIT cortos.
 const syncFloodWaitMaxAttempts = 10
 
@@ -514,13 +528,27 @@ const syncFloodWaitMaxAttempts = 10
 // Telegram pide esperar más de lo que queda del tope, falla en el acto con un
 // *floodwait.Error en lugar de dormir para fallar después: la sincronización
 // se reanuda desde su checkpoint en el siguiente ciclo.
+//
+// También repite la petición tras un fallo interno de Telegram, con las esperas
+// de serverErrorBackoff: uno solo tiraría una búsqueda de cientos de peticiones.
 func retryFloodWait[T any](ctx context.Context, maxWait time.Duration, topicID int, topicTitle string, operation func() (T, error)) (T, error) {
 	var zero T
 	var waited time.Duration
+	serverErrors := 0
 	for attempt := 1; ; attempt++ {
 		result, err := operation()
 		if err == nil {
 			return result, nil
+		}
+		if isServerError(err) && serverErrors < len(serverErrorBackoff) {
+			wait := serverErrorBackoff[serverErrors]
+			serverErrors++
+			attempt-- // tienen su propio límite
+			slog.Warn("Telegram ha tenido un fallo interno; se reintentará", "topic_id", topicID, "title", topicTitle, "espera", wait, "intento", serverErrors, "err", err)
+			if err := floodwait.Sleep(ctx, wait); err != nil {
+				return zero, err
+			}
+			continue
 		}
 		wait, isFloodWait := FloodWaitDuration(err)
 		if !isFloodWait {

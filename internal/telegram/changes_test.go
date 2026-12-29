@@ -115,6 +115,7 @@ func TestChangesSinceWithoutNews(t *testing.T) {
 }
 
 func TestChangesSinceAsksForFullSync(t *testing.T) {
+	shortServerErrorBackoff(t)
 	for name, api := range map[string]*fakeChangesAPI{
 		"demasiado antiguo": {pages: map[int]tg.UpdatesChannelDifferenceClass{100: &tg.UpdatesChannelDifferenceTooLong{Final: true, Dialog: &tg.Dialog{Peer: &tg.PeerChannel{ChannelID: 1}}}}},
 		"punto no válido":   {err: tgerr.New(400, "PERSISTENT_TIMESTAMP_INVALID")},

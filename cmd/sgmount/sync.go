@@ -24,6 +24,10 @@ import (
 // ciclo, así que la búsqueda espera al primero que toque después.
 const fullSyncInterval = 12 * time.Hour
 
+// failedCycleRetry es cuánto se espera para repetir un ciclo que ha fallado, si
+// no toca antes otro. Tras un FLOOD_WAIT largo se respeta el intervalo normal.
+const failedCycleRetry = 5 * time.Minute
+
 // searchCheckpointVersion cambia cuando un progreso guardado por otra versión
 // ya no sirve para continuar.
 const searchCheckpointVersion = 3
@@ -86,10 +90,11 @@ func (l *librarySync) requestFull() (queued bool) {
 // hasta que se cancela ctx.
 func (l *librarySync) run(ctx context.Context, interval time.Duration) {
 	for {
-		if err := l.cycle(ctx); err != nil && ctx.Err() == nil {
+		err := l.cycle(ctx)
+		if err != nil && ctx.Err() == nil {
 			slog.Error("Error en la sincronización; se reintentará en el próximo ciclo", "err", err)
 		}
-		nextPoll := time.Now().Add(interval)
+		nextPoll := time.Now().Add(nextCycleDelay(interval, err))
 		if l.finishCycle() {
 			slog.Info("Próxima búsqueda de actualización programada", "at", nextPoll.Format(time.RFC3339))
 		}
@@ -103,6 +108,14 @@ func (l *librarySync) run(ctx context.Context, interval time.Duration) {
 			return
 		}
 	}
+}
+
+// nextCycleDelay devuelve cuánto esperar tras un ciclo que terminó con err.
+func nextCycleDelay(interval time.Duration, err error) time.Duration {
+	if err == nil || errors.Is(err, floodwait.ErrExceeded) {
+		return interval
+	}
+	return min(interval, failedCycleRetry)
 }
 
 // finishCycle marca el final de un ciclo. Devuelve false si hay una búsqueda
