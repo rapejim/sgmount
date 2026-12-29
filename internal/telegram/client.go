@@ -240,13 +240,14 @@ func (c *Client) Start(ctx context.Context, onReady func(ctx context.Context) er
 	storage := &session.StorageMemory{}
 	_ = storage.StoreSession(ctx, sessionBytes)
 	opts.SessionStorage = storage
+	opts.Device.SetDefaults()
 
 	client := telegram.NewClient(c.cfg.APIID, c.cfg.APIHash, opts)
 	c.client = client
 
 	startErr = client.Run(ctx, func(ctx context.Context) error {
 		slog.Debug("Cliente MTProto conectado; iniciando autenticación y resolución del chat")
-		c.rawAPI = tg.NewClient(client)
+		c.rawAPI = tg.NewClient(&layerInvoker{next: client, device: opts.Device, appID: c.cfg.APIID})
 		c.useFileServers(client)
 		c.downloader = downloader.NewDownloader()
 
