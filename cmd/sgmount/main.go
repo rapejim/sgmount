@@ -283,9 +283,9 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 				return ctx.Err()
 			default:
 			}
-			err := client.SearchFilesInPlannedRanges(ctx, extension, checkpoint.StartDate, cutoff, func(from, to int) bool {
+			err := client.SearchFiles(ctx, extension, checkpoint.StartDate, cutoff, func(from, to int) bool {
 				return checkpoint.Completed[fmt.Sprintf("%s:%d:%d", extension, from, to)]
-			}, func(rangeNumber, totalRanges, from, to int, files []*model.FileItem) error {
+			}, func(from, to int, files []*model.FileItem) error {
 				key := fmt.Sprintf("%s:%d:%d", extension, from, to)
 				for _, file := range files {
 					if _, ok := topicsByID[file.TopicID]; !ok {
@@ -306,7 +306,7 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 				if err := store.SaveSearchCheckpoint(checkpoint); err != nil {
 					return err
 				}
-				slog.Info("Rango de búsqueda guardado", "extension", extension, "rango", fmt.Sprintf("%d/%d", rangeNumber, totalRanges), "desde", time.Unix(int64(from), 0).UTC().Format("2006-01-02 15:04:05 UTC"), "hasta", time.Unix(int64(to), 0).UTC().Format("2006-01-02 15:04:05 UTC"), "duracion", formatRangeDuration(from, to), "files", len(files))
+				slog.Info("Rango de búsqueda guardado", "extension", extension, "desde", time.Unix(int64(from), 0).UTC().Format("2006-01-02 15:04:05 UTC"), "hasta", time.Unix(int64(to), 0).UTC().Format("2006-01-02 15:04:05 UTC"), "duracion", formatRangeDuration(from, to), "files", len(files))
 				return nil
 			})
 			if err != nil {
@@ -384,9 +384,9 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 			return ctx.Err()
 		default:
 		}
-		searchErr := client.SearchFilesInPlannedRanges(ctx, extension, checkpoint.StartDate, cutoff, func(from, to int) bool {
+		searchErr := client.SearchFiles(ctx, extension, checkpoint.StartDate, cutoff, func(from, to int) bool {
 			return checkpoint.Completed[fmt.Sprintf("%s:%d:%d", extension, from, to)]
-		}, func(rangeNumber, totalRanges, from, to int, files []*model.FileItem) error {
+		}, func(from, to int, files []*model.FileItem) error {
 			key := fmt.Sprintf("%s:%d:%d", extension, from, to)
 			checkpoint.Files[extension] = appendUniqueFiles(checkpoint.Files[extension], files)
 			checkpoint.Completed[key] = true
@@ -403,7 +403,7 @@ func syncTelegramData(ctx context.Context, client *telegram.Client, store *cache
 			if err := store.SaveSearchCheckpoint(checkpoint); err != nil {
 				return err
 			}
-			slog.Info("Rango de búsqueda guardado", "extension", extension, "rango", fmt.Sprintf("%d/%d", rangeNumber, totalRanges), "desde", time.Unix(int64(from), 0).UTC().Format("2006-01-02 15:04:05 UTC"), "hasta", time.Unix(int64(to), 0).UTC().Format("2006-01-02 15:04:05 UTC"), "duracion", formatRangeDuration(from, to), "files", len(files))
+			slog.Info("Rango de búsqueda guardado", "extension", extension, "desde", time.Unix(int64(from), 0).UTC().Format("2006-01-02 15:04:05 UTC"), "hasta", time.Unix(int64(to), 0).UTC().Format("2006-01-02 15:04:05 UTC"), "duracion", formatRangeDuration(from, to), "files", len(files))
 			return nil
 		})
 		if searchErr != nil {
