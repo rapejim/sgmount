@@ -140,6 +140,60 @@ type MetadataStore struct {
 	// siempre las partes.
 	archives      map[string]*model.SplitArchive
 	entryIncluded func(fileName string) bool
+
+	// Sincronización por cambios. unpublished son los ficheros que no se ven en
+	// el montaje (copias de otro o de temas sin publicar): si se borra la copia
+	// visible, una de estas ocupa su lugar.
+	syncPoint   SyncPoint
+	unpublished []*model.FileItem
+}
+
+// SyncPoint es el punto del historial del grupo al que corresponde el índice.
+// Se guarda dentro de metadata.json porque solo vale para esa lista de ficheros.
+type SyncPoint struct {
+	// Point es el punto de Telegram; 0 si hace falta una búsqueda completa.
+	Point int `json:"point"`
+	// Config identifica la configuración con la que se hizo el índice.
+	Config string `json:"config"`
+	// FullSyncAt es cuándo terminó la última búsqueda completa (Unix).
+	FullSyncAt int64 `json:"full_sync_at"`
+}
+
+// SyncPoint devuelve el punto de sincronización del índice.
+func (s *MetadataStore) SyncPoint() SyncPoint {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.syncPoint
+}
+
+// SetSyncPoint guarda el punto que corresponde al índice actual.
+func (s *MetadataStore) SetSyncPoint(point SyncPoint) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.syncPoint = point
+}
+
+// SetUnpublished guarda los ficheros conocidos que no se ven en el montaje.
+func (s *MetadataStore) SetUnpublished(files []*model.FileItem) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unpublished = files
+}
+
+// Library devuelve los temas publicados y todos los ficheros conocidos, también
+// los que no se ven en el montaje.
+func (s *MetadataStore) Library() ([]*model.Topic, []*model.FileItem) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	topics := make([]*model.Topic, 0, len(s.topicsByID))
+	for _, topic := range s.topicsByID {
+		topics = append(topics, topic)
+	}
+	files := append([]*model.FileItem(nil), s.unpublished...)
+	for _, inTopic := range s.filesByTopic {
+		files = append(files, inTopic...)
+	}
+	return topics, files
 }
 
 // NewMetadataStore inicializa el almacén de metadatos.
@@ -551,19 +605,21 @@ type metadataSnapshot struct {
 	Files     map[int][]*model.FileItem `json:"files"`
 	FlatFiles []*model.FileItem         `json:"flat_files,omitempty"`
 	Archives  []*model.SplitArchive     `json:"split_archives,omitempty"`
+
+	Sync        *SyncPoint        `json:"sync,omitempty"`
+	Unpublished []*model.FileItem `json:"unpublished_files,omitempty"`
 }
 
 // SearchCheckpoint stores resumable search progress separately from metadata.json.
 type SearchCheckpoint struct {
-	Version    int                          `json:"version"`
-	ChatID     int64                        `json:"chat_id"`
-	FlatMode   bool                         `json:"flat_mode"`
-	StartedAt  int64                        `json:"started_at"`
-	Cutoff     int64                        `json:"cutoff"`
-	StartDate  int                          `json:"start_date"`
-	Extensions []string                     `json:"extensions"`
-	Completed  map[string]bool              `json:"completed_ranges"`
-	Files      map[string][]*model.FileItem `json:"files_by_extension"`
+	Version   int                          `json:"version"`
+	Config    string                       `json:"config"`
+	Point     int                          `json:"point"` // punto de Telegram al empezar la búsqueda
+	StartedAt int64                        `json:"started_at"`
+	Cutoff    int64                        `json:"cutoff"`
+	StartDate int                          `json:"start_date"`
+	Completed map[string]bool              `json:"completed_ranges"`
+	Files     map[string][]*model.FileItem `json:"files_by_extension"`
 }
 
 const (
@@ -630,6 +686,11 @@ func (s *MetadataStore) SaveToDisk() error {
 		}
 	}
 	snap.FlatFiles = append([]*model.FileItem(nil), s.filesByTopic[0]...)
+	if s.syncPoint != (SyncPoint{}) {
+		point := s.syncPoint
+		snap.Sync = &point
+	}
+	snap.Unpublished = s.unpublished
 	for _, archive := range s.archives {
 		snap.Archives = append(snap.Archives, archive)
 	}
@@ -695,6 +756,12 @@ func (s *MetadataStore) LoadFromDisk() error {
 			s.filesByID[file.ID] = file
 		}
 	}
+
+	s.syncPoint = SyncPoint{}
+	if snap.Sync != nil {
+		s.syncPoint = *snap.Sync
+	}
+	s.unpublished = snap.Unpublished
 
 	s.archives = make(map[string]*model.SplitArchive, len(snap.Archives))
 	for _, archive := range snap.Archives {

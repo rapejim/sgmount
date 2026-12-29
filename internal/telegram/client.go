@@ -443,19 +443,9 @@ func (c *Client) FetchTopics(ctx context.Context) ([]*model.Topic, error) {
 				}
 				seenTopics[t.ID] = struct{}{}
 
-				// Comprobar exclusiones configuradas
-				if c.cfg.IsTopicExcluded(t.ID, t.Title) {
-					slog.Debug("Tema excluido según configuración", "id", t.ID, "title", t.Title)
-					continue
+				if topic := c.includedTopic(t); topic != nil {
+					topics = append(topics, topic)
 				}
-
-				topics = append(topics, &model.Topic{
-					ID:        t.ID,
-					Title:     t.Title,
-					IconColor: t.IconColor,
-					CreatedAt: time.Unix(int64(t.Date), 0),
-					UpdatedAt: time.Unix(int64(t.Date), 0),
-				})
 			}
 		}
 		if lastTopic == nil {
@@ -779,7 +769,7 @@ func (c *Client) searchRemainingPages(ctx context.Context, extension string, fro
 			}
 			// La página siguiente continúa desde el mensaje más antiguo de esta.
 			offsetID = message.ID
-			if file := c.fileFromSearchMessage(message, extension); file != nil {
+			if file := c.fileFromMessage(message); file != nil && strings.EqualFold(filepath.Ext(file.FileName), extension) {
 				files = append(files, file)
 			}
 		}
@@ -810,48 +800,8 @@ func (c *Client) searchRemainingPages(ctx context.Context, extension string, fro
 	return files, nil
 }
 
-func (c *Client) fileFromSearchMessage(message *tg.Message, extension string) *model.FileItem {
-	if message.Media == nil {
-		return nil
-	}
-	docMedia, ok := message.Media.(*tg.MessageMediaDocument)
-	if !ok || docMedia.Document == nil {
-		return nil
-	}
-	doc, ok := docMedia.Document.(*tg.Document)
-	if !ok {
-		return nil
-	}
-
-	fileName := ""
-	for _, attr := range doc.Attributes {
-		if filename, ok := attr.(*tg.DocumentAttributeFilename); ok {
-			fileName = filename.FileName
-			break
-		}
-	}
-	if fileName == "" || !c.cfg.IsExtensionIncluded(fileName) || !strings.EqualFold(filepath.Ext(fileName), extension) {
-		return nil
-	}
-
-	topicID := 0
-	if reply, ok := message.ReplyTo.(*tg.MessageReplyHeader); ok {
-		topicID = reply.ReplyToTopID
-		if topicID == 0 {
-			topicID = reply.ReplyToMsgID
-		}
-	}
-	if topicID == 0 {
-		// A topic's root message is itself the topic identifier.
-		topicID = message.ID
-	}
-	return &model.FileItem{
-		ID: doc.ID, AccessHash: doc.AccessHash, FileReference: doc.FileReference,
-		MessageID: message.ID, TopicID: topicID, FileName: fileName,
-		FileSize: doc.Size, MimeType: doc.MimeType, DCID: doc.DCID,
-		Date: time.Unix(int64(doc.Date), 0),
-	}
-}
+// unixTime convierte una fecha de Telegram.
+func unixTime(seconds int) time.Time { return time.Unix(int64(seconds), 0) }
 
 // isCancellation indica si err procede de la cancelación de un contexto. Un
 // vencimiento (DeadlineExceeded) no cuenta: puede ser un timeout real de la

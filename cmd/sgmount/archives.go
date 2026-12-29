@@ -7,10 +7,8 @@ import (
 	"time"
 
 	"github.com/rapejim/sgmount/internal/cache"
-	"github.com/rapejim/sgmount/internal/config"
 	"github.com/rapejim/sgmount/internal/floodwait"
 	"github.com/rapejim/sgmount/internal/splitzip"
-	"github.com/rapejim/sgmount/internal/telegram"
 )
 
 const (
@@ -24,18 +22,6 @@ const (
 // archivePause separa el análisis de un zip del siguiente: usa la misma cuenta
 // que las lecturas y no debe agotar su límite de peticiones.
 var archivePause = 500 * time.Millisecond
-
-// syncLibrary sincroniza el índice con Telegram y después analiza los zips
-// partidos nuevos.
-func syncLibrary(ctx context.Context, client *telegram.Client, store *cache.MetadataStore, cfg *config.Config) error {
-	if err := syncTelegramData(ctx, client, store, cfg.ContentType); err != nil {
-		return err
-	}
-	if !cfg.SplitArchivesEnabled() {
-		return nil
-	}
-	return indexArchives(ctx, store, client.FetchChunk)
-}
 
 // indexArchives analiza los zips partidos que aún no tienen análisis guardado y
 // los publica según termina cada uno. Los que fallan por la descarga se
