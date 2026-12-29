@@ -32,6 +32,7 @@ func newFileServersClient(t *testing.T, files, regular *fakeUploadInvoker) *Clie
 		}
 		return files, nil
 	}
+	client.files.available = func(dc int) bool { return dc == dcTestFile.DCID }
 	return client
 }
 
@@ -167,5 +168,93 @@ func TestFileServersPauseGrows(t *testing.T) {
 	f.succeed(4)
 	if got := f.fail(); got != time.Minute {
 		t.Fatalf("pausa tras una descarga correcta = %s, se esperaba 1 min", got)
+	}
+}
+
+// Por los servidores de ficheros se descargan varios chunks a la vez; por los
+// normales, en pausa o con un FLOOD_WAIT activo, uno.
+func TestDownloadParallelism(t *testing.T) {
+	client := newFileServersClient(t, &fakeUploadInvoker{respond: okChunk}, &fakeUploadInvoker{respond: okChunk})
+	if got := client.PrefetchParallelism(dcTestFile); got != fileServersParallelism {
+		t.Fatalf("con servidores de ficheros: %d, se esperaban %d", got, fileServersParallelism)
+	}
+	if got := client.PrefetchParallelism(&model.FileItem{ID: 1, DCID: 3}); got != 1 {
+		t.Fatalf("en un DC sin servidores de ficheros: %d, se esperaba 1", got)
+	}
+	client.floodGate.Note(time.Minute)
+	if got := client.PrefetchParallelism(dcTestFile); got != 1 {
+		t.Fatalf("con FLOOD_WAIT: %d, se esperaba 1", got)
+	}
+	client = newFileServersClient(t, &fakeUploadInvoker{respond: okChunk}, &fakeUploadInvoker{respond: okChunk})
+	client.files.fail()
+	if got := client.PrefetchParallelism(dcTestFile); got != 1 {
+		t.Fatalf("con los servidores de ficheros en pausa: %d, se esperaba 1", got)
+	}
+}
+
+// Un bot con servidores de ficheros admite varios chunks a la vez del mismo
+// fichero antes de que se reenvíe a otro bot.
+func TestHelperServesSeveralChunksBeforeScaling(t *testing.T) {
+	client, bots, sends := newMultiBotClient(newFakeHelperAPI(), 2, 0)
+	defer stopHelperTimers(client)
+	withCopies(t, client, bots[0])
+	bots[0].files.open = func(context.Context, int) (tg.Invoker, error) { return nil, errors.New("sin usar") }
+	bots[0].files.available = func(int) bool { return true }
+	file := *helperTestFile
+	file.DCID = 4
+	client.markReady(nil)
+	if got := client.PrefetchParallelism(&file); got != fileServersParallelism {
+		t.Fatalf("PrefetchParallelism() = %d, se esperaban %d", got, fileServersParallelism)
+	}
+	tag, err := client.helperTag(&file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := sends()
+	for i := 0; i < fileServersParallelism; i++ {
+		state, bot, _ := client.pickHelper(&file, tag)
+		defer client.releaseHelper(file.ID, state, bot)
+		if bot != bots[0] {
+			t.Fatalf("chunk %d: lo descarga %s, se esperaba el bot con copia", i, helperName(bot))
+		}
+	}
+	client.helperForwardWG.Wait()
+	if n := sends() - before; n != 0 {
+		t.Fatalf("reenvíos = %d, se esperaban 0", n)
+	}
+	// Uno más ya no cabe: se añade el otro bot.
+	state, bot, _ := client.pickHelper(&file, tag)
+	defer client.releaseHelper(file.ID, state, bot)
+	client.helperForwardWG.Wait()
+	if n := sends() - before; n != 1 {
+		t.Fatalf("reenvíos con el bot al completo = %d, se esperaba 1", n)
+	}
+}
+
+// El turno admite limit descargas, y si limit baja no se ceden más.
+func TestHelperSlotLimit(t *testing.T) {
+	var slot helperSlot
+	for i := 0; i < 3; i++ {
+		if err := slot.acquire(context.Background(), true, 3); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := make(chan error, 1)
+	go func() { got <- slot.acquire(context.Background(), true, 3) }()
+	waitQueued(t, &slot, 1)
+	slot.release(1) // quedan 2 ocupados: con límite 1 no se cede
+	slot.release(1)
+	select {
+	case <-got:
+		t.Fatal("se cedió un turno por encima del límite")
+	case <-time.After(20 * time.Millisecond):
+	}
+	slot.release(1)
+	if err := <-got; err != nil {
+		t.Fatal(err)
+	}
+	slot.release(1)
+	if slot.held != 0 {
+		t.Fatalf("turnos ocupados = %d tras liberar todos", slot.held)
 	}
 }

@@ -126,7 +126,7 @@ func main() {
 		cfg.PrefetchChunks,
 		tgClient.FetchChunk,
 		movieMode,
-		tgClient.HelperParallelism,
+		tgClient.PrefetchParallelism,
 	)
 	rootNode.SetModes(fusefs.Modes{File: cfg.FileMode, Dir: cfg.DirMode})
 	downloadLimiter := stream.NewLimiter(cfg.MaxDownloads)

@@ -263,7 +263,7 @@ Los bots no pueden sustituir al Userbot: la API de bots no permite leer el histo
 
 1. **El Userbot descarga el principio de cada fichero** (los primeros 16 chunks, 16 MB). El análisis de Plex (`ffprobe`) lee menos que eso, así que escanear la biblioteca no implica a los bots.
 2. **Si se sigue leyendo** (una reproducción), el Userbot **reenvía el fichero al chat privado de un bot**. Mientras llega la copia, el Userbot sigue descargando para que la lectura no espere; en cuanto llega, descarga el bot.
-3. **Si todos los bots con copia están ocupados** con ese fichero, se añade otro bot, como mucho uno cada 15 s por fichero. Cada bot descarga un chunk a la vez.
+3. **Si todos los bots con copia están ocupados** con ese fichero, se añade otro bot, como mucho uno cada 15 s por fichero. Cada bot descarga hasta 4 chunks a la vez por los servidores de ficheros de Telegram, o uno si solo puede usar los normales.
 4. **Tras 15 minutos sin leer el fichero**, sgmount borra las copias de los chats de los bots.
 
 Los chats privados con los bots se mantienen **archivados**, para no ensuciar la lista de chats de la cuenta. sgmount solo borra mensajes que son suyos (salientes, del chat del bot y con su etiqueta), así que nunca toca otros chats ni mensajes. Los bots no reciben la sesión del Userbot: cada uno solo conoce su propio token.
@@ -281,7 +281,7 @@ No hace falta añadir los bots al supergrupo. Al arrancar, el Userbot abre un ch
 ### Cuántos bots
 
 - Para una casa con **una o dos reproducciones simultáneas, 2–4 bots** suelen bastar. Más bots solo ayudan si hay más reproducciones a la vez.
-- Como cada bot descarga un chunk a la vez, sube [`MAX_CONCURRENT_DOWNLOADS`](#variables-avanzadas) a unas **dos veces el número de cuentas** (Userbot + bots) para aprovecharlos.
+- Si sueles tener **varias reproducciones a la vez**, sube [`MAX_CONCURRENT_DOWNLOADS`](#variables-avanzadas): el valor por defecto (8) se reparte entre todas, y cada una aprovecha hasta 4 descargas por cuenta.
 - Los tokens dan control total de cada bot: trátalos como la sesión (ver [Seguridad de la sesión](#seguridad-de-la-sesión)). Si uno se filtra, revócalo en `@BotFather` con `/revoke`.
 
 ---
@@ -299,7 +299,7 @@ Solo hace falta tocarlas para adaptar sgmount a un entorno concreto (rutas, perm
 | `FILE_MODE` | `0440` | Permisos (octal) de los archivos del montaje. Con `PUID` y `PGID` a `0` el valor por defecto es `0444`. |
 | `DIR_MODE` | `0550` | Permisos (octal) de las carpetas del montaje. Con `PUID` y `PGID` a `0` el valor por defecto es `0555`. |
 | `PREFETCH_CHUNKS` | `16` | Máximo de chunks (de 1 MB) contiguos a precargar (0–64). Solo se precarga cuando un descriptor lleva al menos 2 chunks leídos seguidos, y la ventana crece con la racha hasta este valor: las lecturas aleatorias (como las de ffprobe al escanear) no precargan. |
-| `MAX_CONCURRENT_DOWNLOADS` | `8` | Máximo de descargas de chunks simultáneas de todo el proceso (1–64). La precarga deja libre la cuarta parte de los huecos (al menos uno) para las lecturas y reparte el resto entre los ficheros que precargan a la vez; con `1` no hay precarga. Cada bot ayudante descarga un chunk a la vez, así que subirlo ayuda sobre todo si añades bots (unas dos veces el número de cuentas). |
+| `MAX_CONCURRENT_DOWNLOADS` | `8` | Máximo de descargas de chunks simultáneas de todo el proceso (1–64). La precarga deja libre la cuarta parte de los huecos (al menos uno) para las lecturas y reparte el resto entre los ficheros que precargan a la vez; con `1` no hay precarga. Cada cuenta (Userbot o bot) precarga hasta 4 chunks de un fichero a la vez por los servidores de ficheros, o uno por los normales, así que subirlo ayuda sobre todo con varias reproducciones simultáneas. |
 | `TELEGRAM_MEDIA_SERVERS` | `true` | Descarga por los servidores que Telegram dedica a ficheros, sin el límite de velocidad de los normales. Si tu cuenta no tiene ninguno donde está el fichero, o fallan, se usan los normales. Con `false` se usan siempre los normales. |
 | `READ_FLOOD_WAIT_MAX_SECONDS` | `60` | Segundos que una lectura puede esperar si Telegram limita las descargas (`FLOOD_WAIT`). Si Telegram pide esperar más, la lectura falla con un error de E/S en lugar de dejar el montaje colgado. Con `0` falla en el acto (0–3600). La precarga nunca espera. |
 | `SYNC_FLOOD_WAIT_MAX_SECONDS` | `900` | Segundos que la sincronización puede esperar por `FLOOD_WAIT` en cada petición. Si se superan, la sincronización se interrumpe y el siguiente ciclo continúa donde se quedó (0–86400). |

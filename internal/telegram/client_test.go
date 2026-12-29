@@ -127,42 +127,42 @@ func withTwoCopies(client *Client, bots []*Client) {
 	client.helperFiles[parallelismTestFile.ID] = &helperFileState{locations: map[*Client]*helperLocation{bots[0]: {}, bots[1]: {}}}
 }
 
-func TestHelperParallelismWaitsForReadyPublication(t *testing.T) {
+func TestPrefetchParallelismWaitsForReadyPublication(t *testing.T) {
 	client := NewClient(&config.Config{})
 	client.botHelpers = true
 	client.helperBots = []*Client{{}, {}}
 	withTwoCopies(client, client.helperBots)
 
-	if got := client.HelperParallelism(parallelismTestFile); got != 1 {
-		t.Fatalf("HelperParallelism() before ready = %d, want 1", got)
+	if got := client.PrefetchParallelism(parallelismTestFile); got != 1 {
+		t.Fatalf("PrefetchParallelism() before ready = %d, want 1", got)
 	}
 
 	client.markReady(nil)
-	if got := client.HelperParallelism(parallelismTestFile); got != 2 {
-		t.Fatalf("HelperParallelism() after ready = %d, want 2", got)
+	if got := client.PrefetchParallelism(parallelismTestFile); got != 2 {
+		t.Fatalf("PrefetchParallelism() after ready = %d, want 2", got)
 	}
 }
 
 // Sin copias del fichero en los bots (o con una sola) la precarga no va en
 // paralelo: cada chunk lo descargaría el mismo bot o el Userbot.
-func TestHelperParallelismCountsCopiesOfTheFile(t *testing.T) {
+func TestPrefetchParallelismCountsCopiesOfTheFile(t *testing.T) {
 	client := NewClient(&config.Config{})
 	client.botHelpers = true
 	client.helperBots = []*Client{{}, {}, {}}
 	client.markReady(nil)
-	if got := client.HelperParallelism(parallelismTestFile); got != 1 {
-		t.Fatalf("sin copias: HelperParallelism() = %d, want 1", got)
+	if got := client.PrefetchParallelism(parallelismTestFile); got != 1 {
+		t.Fatalf("sin copias: PrefetchParallelism() = %d, want 1", got)
 	}
 	withTwoCopies(client, client.helperBots)
-	if got := client.HelperParallelism(parallelismTestFile); got != 2 {
-		t.Fatalf("con 2 copias: HelperParallelism() = %d, want 2", got)
+	if got := client.PrefetchParallelism(parallelismTestFile); got != 2 {
+		t.Fatalf("con 2 copias: PrefetchParallelism() = %d, want 2", got)
 	}
-	if got := client.HelperParallelism(&model.FileItem{ID: 1}); got != 1 {
-		t.Fatalf("otro fichero: HelperParallelism() = %d, want 1", got)
+	if got := client.PrefetchParallelism(&model.FileItem{ID: 1}); got != 1 {
+		t.Fatalf("otro fichero: PrefetchParallelism() = %d, want 1", got)
 	}
 }
 
-func TestHelperParallelismIsOneAfterSessionEnds(t *testing.T) {
+func TestPrefetchParallelismIsOneAfterSessionEnds(t *testing.T) {
 	client := NewClient(&config.Config{})
 	client.botHelpers = true
 	client.helperBots = []*Client{{}, {}}
@@ -171,16 +171,16 @@ func TestHelperParallelismIsOneAfterSessionEnds(t *testing.T) {
 
 	client.finishStart(nil)
 
-	if got := client.HelperParallelism(parallelismTestFile); got != 1 {
-		t.Fatalf("HelperParallelism() after session end = %d, want 1", got)
+	if got := client.PrefetchParallelism(parallelismTestFile); got != 1 {
+		t.Fatalf("PrefetchParallelism() after session end = %d, want 1", got)
 	}
 }
 
 // Reproduce lo que hace startHelpers: los campos se escriben en una goroutine y
 // después se publica la readiness, mientras otra goroutine consulta el
-// paralelismo. Sin la comprobación de readiness en HelperParallelism, `go test
+// paralelismo. Sin la comprobación de readiness en PrefetchParallelism, `go test
 // -race` detecta aquí la carrera sobre botHelpers y helperBots.
-func TestConcurrentHelperParallelismAndReadyPublication(t *testing.T) {
+func TestConcurrentPrefetchParallelismAndReadyPublication(t *testing.T) {
 	client := NewClient(&config.Config{})
 	bots := []*Client{{}, {}}
 	withTwoCopies(client, bots)
@@ -194,13 +194,13 @@ func TestConcurrentHelperParallelismAndReadyPublication(t *testing.T) {
 	}()
 
 	for i := 0; i < 1000; i++ {
-		got := client.HelperParallelism(parallelismTestFile)
+		got := client.PrefetchParallelism(parallelismTestFile)
 		if got != 1 && got != 2 {
-			t.Fatalf("HelperParallelism() = %d, want 1 before readiness or 2 after", got)
+			t.Fatalf("PrefetchParallelism() = %d, want 1 before readiness or 2 after", got)
 		}
 	}
 	<-done
-	if got := client.HelperParallelism(parallelismTestFile); got != 2 {
-		t.Fatalf("HelperParallelism() after publication = %d, want 2", got)
+	if got := client.PrefetchParallelism(parallelismTestFile); got != 2 {
+		t.Fatalf("PrefetchParallelism() after publication = %d, want 2", got)
 	}
 }
