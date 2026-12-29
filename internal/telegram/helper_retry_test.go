@@ -189,28 +189,28 @@ func firstCopy(client *Client, state *helperFileState) *Client {
 // Las lecturas pasan por delante de la precarga en el turno de un bot.
 func TestHelperSlotReadsFirst(t *testing.T) {
 	var slot helperSlot
-	if err := slot.acquire(context.Background(), true); err != nil {
+	if err := slot.acquire(context.Background(), true, 1); err != nil {
 		t.Fatal(err)
 	}
 	order := make(chan string, 2)
 	prefetchQueued := make(chan struct{})
 	go func() {
 		close(prefetchQueued)
-		if slot.acquire(context.Background(), false) == nil {
+		if slot.acquire(context.Background(), false, 1) == nil {
 			order <- "precarga"
-			slot.release()
+			slot.release(1)
 		}
 	}()
 	<-prefetchQueued
 	waitQueued(t, &slot, 1)
 	go func() {
-		if slot.acquire(context.Background(), true) == nil {
+		if slot.acquire(context.Background(), true, 1) == nil {
 			order <- "lectura"
-			slot.release()
+			slot.release(1)
 		}
 	}()
 	waitQueued(t, &slot, 2)
-	slot.release()
+	slot.release(1)
 	if first := <-order; first != "lectura" {
 		t.Fatalf("primero entró %q, se esperaba la lectura", first)
 	}
@@ -220,17 +220,17 @@ func TestHelperSlotReadsFirst(t *testing.T) {
 // Una espera cancelada no se queda con el turno.
 func TestHelperSlotCancel(t *testing.T) {
 	var slot helperSlot
-	_ = slot.acquire(context.Background(), true)
+	_ = slot.acquire(context.Background(), true, 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- slot.acquire(ctx, false) }()
+	go func() { done <- slot.acquire(ctx, false, 1) }()
 	waitQueued(t, &slot, 1)
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("acquire() = %v, se esperaba context.Canceled", err)
 	}
-	slot.release()
-	if err := slot.acquire(context.Background(), true); err != nil {
+	slot.release(1)
+	if err := slot.acquire(context.Background(), true, 1); err != nil {
 		t.Fatalf("el turno debía quedar libre: %v", err)
 	}
 }

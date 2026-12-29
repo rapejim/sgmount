@@ -67,7 +67,7 @@ type Client struct {
 	helperPeer        tg.InputPeerClass
 	helperHandshake   chan *tg.Message
 	isHelper          bool
-	chunkSlot         helperSlot // un getFile a la vez por bot, lecturas primero
+	chunkSlot         helperSlot // descargas simultáneas del bot, lecturas primero
 	botUsername       string
 	helperCancel      context.CancelFunc
 	onHelperIncoming  func(helperIncoming)
@@ -1056,18 +1056,25 @@ func (c *Client) leadChunkFlight(key chunkRequestKey, flight *chunkFlight, fetch
 	return data, err
 }
 
-// HelperParallelism es cuántos chunks de file puede precargar FUSE en paralelo:
-// uno por bot ayudante con copia de ese fichero (ver fetchChunkWithHelper), o 1.
+// PrefetchParallelism es cuántos chunks de file puede precargar FUSE en
+// paralelo: los que admiten a la vez los bots ayudantes con copia de ese fichero
+// (ver fetchChunkWithHelper) o, si no hay ninguno, el Userbot.
 // Antes de que el cliente esté listo (o si la sesión terminó) devuelve 1 sin
 // leer botHelpers ni helperBots.
-func (c *Client) HelperParallelism(file *model.FileItem) int {
-	if !c.ready.isReady() || !c.botHelpers || file == nil {
+func (c *Client) PrefetchParallelism(file *model.FileItem) int {
+	if !c.ready.isReady() || file == nil {
 		return 1
 	}
-	c.helperMu.Lock()
-	defer c.helperMu.Unlock()
-	if state := c.helperFiles[file.ID]; state != nil && len(state.locations) > 1 {
-		return len(state.locations)
+	if c.botHelpers {
+		c.helperMu.Lock()
+		defer c.helperMu.Unlock()
+		if state := c.helperFiles[file.ID]; state != nil && len(state.locations) > 0 {
+			total := 0
+			for bot := range state.locations {
+				total += bot.downloadParallelism(file.DCID)
+			}
+			return total
+		}
 	}
-	return 1
+	return c.downloadParallelism(file.DCID)
 }

@@ -494,7 +494,10 @@ func (r *FileReader) prefetchNextChunks(startPart, window int) {
 		}
 		return
 	}
-	ctx, cancel := context.WithCancel(prefetchContext(context.Background()))
+	// Un fallo deja de lanzar chunks, pero no cancela los que ya se están
+	// descargando: una lectura puede estar esperándolos.
+	ctx := prefetchContext(context.Background())
+	stop, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	targetChan := make(chan int)
 	var workersWG sync.WaitGroup
@@ -502,8 +505,8 @@ func (r *FileReader) prefetchNextChunks(startPart, window int) {
 		workersWG.Add(1)
 		go func() {
 			defer workersWG.Done()
-			// Si un worker entra en pánico se cancela el resto para que el
-			// productor no se quede bloqueado enviando objetivos.
+			// Si un worker entra en pánico se avisa al productor para que
+			// no se quede bloqueado enviando objetivos.
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					r.logPrefetchPanic(recovered)
@@ -514,6 +517,7 @@ func (r *FileReader) prefetchNextChunks(startPart, window int) {
 				if _, err := r.getOrFetchChunk(ctx, targetPart); err != nil {
 					slog.Debug("Error durante prefetching de chunk", "file", r.file.FileName, "part", targetPart, "err", err)
 					cancel()
+					return
 				}
 			}
 		}()
@@ -521,7 +525,7 @@ func (r *FileReader) prefetchNextChunks(startPart, window int) {
 	for _, targetPart := range targets {
 		select {
 		case targetChan <- targetPart:
-		case <-ctx.Done():
+		case <-stop.Done():
 			close(targetChan)
 			workersWG.Wait()
 			return
