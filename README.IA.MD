@@ -56,10 +56,13 @@ sgmount/
 ├── cmd/
 │   ├── sgmount/main.go        # Entrypoint principal: arranque de logger, carga de config,
 │   │                          # conexión inicial, cold-start scan, montaje FUSE,
-│   │                          # loop de polling y graceful shutdown (SIGINT/SIGTERM).
+│   │                          # y graceful shutdown (SIGINT/SIGTERM).
+│   ├── sgmount/sync.go        # librarySync: ciclos, sincronización por cambios y búsqueda completa.
+│   ├── sgmount/control.go     # Orden `sgmount resync` y el socket por el que habla con el proceso.
 │   └── auth/main.go           # CLI interactivo: flujo de login MTProto (phone + SMS/app + 2FA)
 │                              # y guardar la sesión de usuario en un fichero 0600.
 ├── internal/
+│   ├── logging/logging.go     # Logger y niveles: DEBUG (una línea por operación) y VERBOSE (detalle por lectura).
 │   ├── model/model.go         # Entidades del dominio: Topic, FileItem y ubicaciones de archivos.
 │   ├── config/config.go       # Parsing y validación estricta de variables de entorno.
 │   │   └── config_test.go     # Tests unitarios de exclusión de temas y extensiones.
@@ -78,6 +81,7 @@ sgmount/
 │   │   └── reader_test.go     # Tests de solapamiento de límites de chunks, EOF y simulación.
 │   ├── telegram/client.go     # Adaptador MTProto sobre gotd/td: sesión de usuario y bots ayudantes,
 │   │                          # resolución de peer, escaneo de temas y descarga upload.getFile.
+│   ├── telegram/changes.go    # Cambios del grupo desde un punto (updates.getChannelDifference).
 │   └── fuse/fs.go             # Adaptador FUSE con go-fuse/v2: RootNode (carpetas de temas),
 │                              # TopicNode (ficheros .mkv), FileNode y FileHandle (ReadAt).
 ├── Dockerfile                 # Multi-stage build (golang:1.27.5-alpine -> alpine:3.23 con fuse3).
@@ -120,10 +124,16 @@ sgmount/
 - Si la API responde con un error con el prefijo `FLOOD_WAIT_X`, la aplicación extrae `X` (segundos), registra un log de advertencia y espera antes de reintentar, **siempre con un tope** (paquete `internal/floodwait`):
   - **Lecturas FUSE** (`upload.getFile`): el cliente recuerda el `FLOOD_WAIT` activo en una `floodwait.Gate`. Mientras dura, no se lanzan peticiones: se espera si cabe en `READ_FLOOD_WAIT_MAX_SECONDS` (contado desde el inicio de la lectura) o se falla en el acto con `floodwait.ErrExceeded`, que FUSE traduce a `EIO`. Nunca `ENOENT`: `Readdir`, `Lookup` y `Getattr` no dependen de Telegram.
   - **Precarga y bots ayudantes:** nunca esperan (`floodwait.WithoutWait`). Si una precarga lideraba la descarga compartida de un chunk, la lectura en primer plano que la esperaba la reintenta con su propio tope.
-  - **Sincronización** (`retryFloodWait`): espera acumulada máxima `SYNC_FLOOD_WAIT_MAX_SECONDS` y 10 intentos por petición; si se superan, el ciclo falla y el siguiente se reanuda desde el checkpoint.
+  - **Sincronización** (`retryFloodWait`): espera acumulada máxima `SYNC_FLOOD_WAIT_MAX_SECONDS` y 10 intentos por petición; si se superan, el ciclo falla y el siguiente se reanuda desde el checkpoint. Los fallos internos de Telegram (código 500 o -503) se repiten hasta 5 veces, en un minuto como mucho (`serverErrorBackoff`). Un ciclo que falla por otra causa se repite a los 5 minutos como mucho (`failedCycleRetry`); si falla por un `FLOOD_WAIT`, tras el intervalo normal o la espera que pida Telegram, lo que sea mayor (`nextCycleDelay`).
+- **Búsqueda de ficheros** (`Client.SearchFiles`): una sola búsqueda (`messages.search`) por extensión, en páginas de 100. Telegram no devuelve más de unos 10.000 resultados por búsqueda, así que un rango con 9.000 o más se divide en dos por fechas (`searchRangeSplitCount`), tantas veces como haga falta. El total llega con la primera página: no hay petición de recuento aparte. La búsqueda de un rango termina con una página incompleta si ya ha llegado el total exacto; si no, con una página vacía, porque parar antes quitaría ficheros del montaje. Los rangos completos se guardan en `search_progress.json` para reanudar.
+- **Sincronización por cambios** (`librarySync`, `cmd/sgmount/sync.go`): cada ciclo pide `updates.getChannelDifference` desde `SyncPoint.Point` (el `pts` del canal) y aplica el resultado al índice. `fullSyncReason` decide cuándo toca una búsqueda completa: sin punto, otra configuración (`Config.LibraryKey`), `resync` o cada `fullSyncInterval` (12 h). También se hace si los cambios fallan, salvo por `FLOOD_WAIT`.
+  - El `pts` se pide **antes** de la búsqueda completa y al terminarla se aplican los cambios desde él; pedirlo después perdería lo ocurrido mientras tanto.
+  - El punto se guarda en `metadata.json` con la lista a la que corresponde: por separado podrían desajustarse y faltarían ficheros.
+  - `publish` es común a los dos caminos, para que den el mismo resultado (`TestChangesMatchFullSync`). Un documento reenviado se ve una vez, en su mensaje más reciente; los demás se guardan en `unpublished_files` y ocupan su lugar si se borra.
+  - Solo se guardan los temas con ficheros visibles; los que falten se piden con `messages.getForumTopicsByID`.
 - **Servidores de ficheros** (`internal/telegram/fileservers.go`): el Userbot y los bots piden los chunks con `Client.FileDC` de gotd, que conecta a las direcciones `media_only` del centro de datos del fichero (`FileItem.DCID`) o a las normales si la cuenta no tiene ninguna. Motivo: Telegram limita `upload.getFile` por las normales a unos pocos MB/s por cuenta, con `FLOOD_WAIT`. Esos servidores cierran conexiones con carga sostenida y gotd solo reenvía por sí mismo lo que el servidor no llegó a confirmar, así que un chunk sin respuesta se vuelve a pedir hasta 4 veces (`maxConnResends`). Si aun así falla, no se puede conectar o se agota `chunkRequestTimeout`, se usa la conexión principal durante 1 minuto, el doble con cada fallo seguido hasta 1 hora (`fileServers.fail`). `TELEGRAM_MEDIA_SERVERS=false` lo desactiva. El resto de llamadas va siempre por la conexión principal.
 - **Límite de descargas:** `stream.Limiter` acota las descargas de chunks de todo el proceso a `MAX_CONCURRENT_DOWNLOADS`. Las lecturas esperan hueco; la precarga no espera, deja libre la cuarta parte de los huecos (`readReserve`, al menos uno), reparte el resto entre los ficheros que precargan (`prefetchWorkers`) y solo se lanza con lectura secuencial (patrón `stream.Access` por `FileHandle`, ventana creciente hasta `PREFETCH_CHUNKS`). Si falla un chunk de la precarga no se lanzan más, pero los que están en curso terminan, porque una lectura puede estar esperándolos. Hay como mucho un prefetcher por fichero y `MAX_CONCURRENT_DOWNLOADS` en total. Una lectura que lleva 10 s o más se registra en WARN mientras sigue en curso (`Lectura atascada`, con el chunk que espera) y al terminar, también si se cancela (`slowReadThreshold`), para diagnosticar atascos sin DEBUG. Cada `upload.getFile` tiene un tiempo máximo de 30 s (`chunkRequestTimeout`, aviso a los 10 s): sin él, una petición sin respuesta bloquearía para siempre el turno de un bot y la lectura, sin dejar rastro. Si se agota, un bot se pausa `config.BotHelperErrorPause` (15 s, fijo) y el chunk lo descarga otro bot con copia o el Userbot sin reenvío urgente; con el Userbot se reintenta como un `-503`.
-- Durante el escaneo de temas, se incluye un retardo intencional (`time.Sleep(100ms - 200ms)`) entre cada tema para mantener un tráfico respetuoso con la cuota de Telegram.
+- **Niveles de log** (`internal/logging`): `slog.Debug` (`DEBUG_LOGS`) es para operaciones con coste o poco frecuentes, a una línea por operación: cada petición MTProto terminada (con `duration` y, en `upload.getFile`, `quien` la hizo), aperturas, listados y fallos. Todo lo que se repite en cada lectura, `Lookup`, consulta a la caché o mensaje va con `logging.Verbose` (`VERBOSE_LOGS`, que incluye DEBUG): una reproducción genera cientos de esas líneas por segundo y taparían lo demás.
 
 ---
 

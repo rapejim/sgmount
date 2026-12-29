@@ -18,16 +18,18 @@ import (
 	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/telegram/downloader"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 
 	"github.com/rapejim/sgmount/internal/config"
 	"github.com/rapejim/sgmount/internal/floodwait"
+	"github.com/rapejim/sgmount/internal/logging"
 	"github.com/rapejim/sgmount/internal/model"
 )
 
 func logTelegramRequest[T any](method string, attributes []any, request func() (T, error)) (T, error) {
 	started := time.Now()
 	startFields := append([]any{"method", method}, attributes...)
-	slog.Debug("Iniciando petición MTProto", startFields...)
+	logging.Verbose("Iniciando petición MTProto", startFields...)
 
 	result, err := request()
 	finishFields := append([]any{"method", method, "duration", time.Since(started)}, attributes...)
@@ -417,12 +419,14 @@ func (c *Client) FetchTopics(ctx context.Context) ([]*model.Topic, error) {
 			return nil, fmt.Errorf("paginación de temas de foro estancada en cursor %v", cursor)
 		}
 		seenCursors[cursor] = struct{}{}
-		slog.Debug("Solicitando página de temas de Telegram", "pagina", page+1, "offset_topic", offsetTopic, "offset_id", offsetID, "offset_date", offsetDate, "limit", pageSize)
+		logging.Verbose("Solicitando página de temas de Telegram", "pagina", page+1, "offset_topic", offsetTopic, "offset_id", offsetID, "offset_date", offsetDate, "limit", pageSize)
 
-		topicsRes, err := logTelegramRequest("channels.getForumTopics", []any{"page", page + 1, "offset_topic", offsetTopic, "offset_id", offsetID, "offset_date", offsetDate, "limit", pageSize}, func() (*tg.MessagesForumTopics, error) {
-			return c.rawAPI.MessagesGetForumTopics(ctx, &tg.MessagesGetForumTopicsRequest{
-				Peer: &tg.InputPeerChannel{ChannelID: c.channel.ChannelID, AccessHash: c.channel.AccessHash}, OffsetDate: offsetDate, OffsetID: offsetID,
-				OffsetTopic: offsetTopic, Limit: pageSize,
+		topicsRes, err := retryFloodWait(ctx, c.cfg.SyncFloodWaitMax, 0, "lista de temas", func() (*tg.MessagesForumTopics, error) {
+			return logTelegramRequest("channels.getForumTopics", []any{"page", page + 1, "offset_topic", offsetTopic, "offset_id", offsetID, "offset_date", offsetDate, "limit", pageSize}, func() (*tg.MessagesForumTopics, error) {
+				return c.rawAPI.MessagesGetForumTopics(ctx, &tg.MessagesGetForumTopicsRequest{
+					Peer: &tg.InputPeerChannel{ChannelID: c.channel.ChannelID, AccessHash: c.channel.AccessHash}, OffsetDate: offsetDate, OffsetID: offsetID,
+					OffsetTopic: offsetTopic, Limit: pageSize,
+				})
 			})
 		})
 		if err != nil {
@@ -442,19 +446,9 @@ func (c *Client) FetchTopics(ctx context.Context) ([]*model.Topic, error) {
 				}
 				seenTopics[t.ID] = struct{}{}
 
-				// Comprobar exclusiones configuradas
-				if c.cfg.IsTopicExcluded(t.ID, t.Title) {
-					slog.Debug("Tema excluido según configuración", "id", t.ID, "title", t.Title)
-					continue
+				if topic := c.includedTopic(t); topic != nil {
+					topics = append(topics, topic)
 				}
-
-				topics = append(topics, &model.Topic{
-					ID:        t.ID,
-					Title:     t.Title,
-					IconColor: t.IconColor,
-					CreatedAt: time.Unix(int64(t.Date), 0),
-					UpdatedAt: time.Unix(int64(t.Date), 0),
-				})
 			}
 		}
 		if lastTopic == nil {
@@ -515,6 +509,17 @@ func FloodWaitDuration(err error) (time.Duration, bool) {
 	return time.Duration(seconds) * time.Second, true
 }
 
+// serverErrorBackoff son las esperas entre reintentos cuando Telegram falla por
+// un problema suyo pasajero.
+var serverErrorBackoff = []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second}
+
+// isServerError indica si err es un fallo interno de Telegram (RPC_CALL_FAIL,
+// tiempo agotado...), que suele resolverse repitiendo la petición.
+func isServerError(err error) bool {
+	rpcErr, ok := tgerr.As(err)
+	return ok && (rpcErr.Code >= 500 || rpcErr.Code == -503)
+}
+
 // syncFloodWaitMaxAttempts acota también las cadenas de FLOOD_WAIT cortos.
 const syncFloodWaitMaxAttempts = 10
 
@@ -523,13 +528,27 @@ const syncFloodWaitMaxAttempts = 10
 // Telegram pide esperar más de lo que queda del tope, falla en el acto con un
 // *floodwait.Error en lugar de dormir para fallar después: la sincronización
 // se reanuda desde su checkpoint en el siguiente ciclo.
+//
+// También repite la petición tras un fallo interno de Telegram, con las esperas
+// de serverErrorBackoff: uno solo tiraría una búsqueda de cientos de peticiones.
 func retryFloodWait[T any](ctx context.Context, maxWait time.Duration, topicID int, topicTitle string, operation func() (T, error)) (T, error) {
 	var zero T
 	var waited time.Duration
+	serverErrors := 0
 	for attempt := 1; ; attempt++ {
 		result, err := operation()
 		if err == nil {
 			return result, nil
+		}
+		if isServerError(err) && serverErrors < len(serverErrorBackoff) {
+			wait := serverErrorBackoff[serverErrors]
+			serverErrors++
+			attempt-- // tienen su propio límite
+			slog.Warn("Telegram ha tenido un fallo interno; se reintentará", "topic_id", topicID, "title", topicTitle, "espera", wait, "intento", serverErrors, "err", err)
+			if err := floodwait.Sleep(ctx, wait); err != nil {
+				return zero, err
+			}
+			continue
 		}
 		wait, isFloodWait := FloodWaitDuration(err)
 		if !isFloodWait {
@@ -666,42 +685,17 @@ func (c *Client) FetchFilesInTopic(ctx context.Context, topicID int, topicTitle 
 	return files, nil
 }
 
-// SearchFilesByExtension finds document messages matching one configured
-// extension. The caller resolves each message's topic against FetchTopics.
-func (c *Client) SearchFilesByExtension(ctx context.Context, extension string) ([]*model.FileItem, error) {
-	if c.peer == nil {
-		return nil, errors.New("peer no configurado")
-	}
-	var files []*model.FileItem
-	start, err := c.FindOldestDocumentDate(ctx)
-	if err != nil {
-		return nil, err
-	}
-	err = c.SearchFilesInPlannedRanges(ctx, extension, start, int(time.Now().Unix())+1, nil, func(_, _, _, _ int, batch []*model.FileItem) error {
-		files = append(files, batch...)
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("error buscando documentos con extensión %s: %w", extension, err)
-	}
-
-	// Date ranges deliberately overlap by a few seconds at their boundaries.
-	// Deduplicate those boundary results by message ID.
-	seenMessages := make(map[int]struct{}, len(files))
-	uniqueFiles := make([]*model.FileItem, 0, len(files))
-	for _, file := range files {
-		if _, exists := seenMessages[file.MessageID]; exists {
-			continue
-		}
-		seenMessages[file.MessageID] = struct{}{}
-		uniqueFiles = append(uniqueFiles, file)
-	}
-	return uniqueFiles, nil
-}
-
-// SearchFilesInPlannedRanges visits the history oldest-first. The callback runs
-// only after a complete range, allowing callers to durably checkpoint progress.
-func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension string, start, cutoff int, isDone func(int, int) bool, onRange func(int, int, int, int, []*model.FileItem) error) error {
+// SearchFiles busca en [start, cutoff) los documentos con la extensión indicada.
+//
+// Telegram no devuelve más de unos 10.000 resultados por búsqueda, así que un
+// rango que se acerca a ese tope se divide en dos por fechas, tantas veces como
+// haga falta y empezando por la mitad más antigua. El total llega con la primera
+// página: una biblioteca que cabe en una búsqueda no gasta peticiones de más.
+//
+// onRange se llama al completar cada rango, para poder guardar el progreso, y
+// los rangos para los que isDone devuelve true se omiten. Un mismo mensaje
+// puede llegar en dos rangos contiguos: quien llama debe quitar los repetidos.
+func (c *Client) SearchFiles(ctx context.Context, extension string, start, cutoff int, isDone func(from, to int) bool, onRange func(from, to int, files []*model.FileItem) error) error {
 	if c.peer == nil {
 		return errors.New("peer no configurado")
 	}
@@ -709,244 +703,133 @@ func (c *Client) SearchFilesInPlannedRanges(ctx context.Context, extension strin
 		cutoff = int(time.Now().Unix()) + 1
 	}
 	if start < 0 || start >= cutoff {
-		slog.Info("Búsqueda dividida en rangos", "extension", extension, "total_rangos", 0, "fecha_inicio", start, "fecha_fin", cutoff, "tiempo_a_escanear", "0s")
+		slog.Info("No hay mensajes en los que buscar", "extension", extension)
 		return nil
 	}
-	month := int((30 * 24 * time.Hour).Seconds())
-	var boundaries []int
-	if time.Unix(int64(start), 0).UTC().AddDate(0, 10, 0).Unix() < int64(cutoff) {
-		for i := 0; i <= 10; i++ {
-			boundaries = append(boundaries, start+(cutoff-start)*i/10)
-		}
-	} else {
-		for d := start; d < cutoff; {
-			boundaries = append(boundaries, d)
-			next := int(time.Unix(int64(d), 0).UTC().AddDate(0, 1, 0).Unix())
-			if next <= d {
-				next = d + month
-			}
-			d = next
-		}
-		boundaries = append(boundaries, cutoff)
-	}
-	type searchRange struct{ from, to int }
-	ranges := make([]searchRange, 0, len(boundaries)-1)
-	var planRange func(int, int) error
-	planRange = func(from, to int) error {
+
+	var searchRange func(from, to int) error
+	searchRange = func(from, to int) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if isDone != nil && isDone(from, to) {
-			ranges = append(ranges, searchRange{from: from, to: to})
 			return nil
 		}
-		count, known, err := c.countSearchResults(ctx, extension, from, to)
+		first, err := c.searchPage(ctx, extension, from, to, 0)
 		if err != nil {
 			return err
 		}
-		if known && count >= searchRangeSplitCount && to-from > 60*60 {
+		if first.count >= searchRangeSplitCount && to-from > searchRangeMinSeconds {
 			mid := from + (to-from)/2
-			if err := planRange(from, mid); err != nil {
+			slog.Info("Búsqueda dividida en dos rangos", "extension", extension, "resultados", first.count,
+				"desde", time.Unix(int64(from), 0).UTC(), "corte", time.Unix(int64(mid), 0).UTC(), "hasta", time.Unix(int64(to), 0).UTC())
+			if err := searchRange(from, mid); err != nil {
 				return err
 			}
-			return planRange(mid+1, to)
+			return searchRange(mid+1, to)
 		}
-		ranges = append(ranges, searchRange{from: from, to: to})
-		return nil
-	}
-	for i := 0; i+1 < len(boundaries); i++ {
-		if err := planRange(boundaries[i], boundaries[i+1]-1); err != nil {
-			return err
-		}
-	}
-	startTime := time.Unix(int64(start), 0).UTC()
-	cutoffTime := time.Unix(int64(cutoff), 0).UTC()
-	scanDuration := formatScanDuration(startTime, cutoffTime)
-	slog.Info("Búsqueda dividida en rangos", "extension", extension, "total_rangos", len(ranges), "fecha_inicio", startTime, "fecha_fin", cutoffTime, "tiempo_a_escanear", scanDuration)
-	for i, dateRange := range ranges {
-		if isDone != nil && isDone(dateRange.from, dateRange.to) {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		files, err := c.searchFilesInDateRange(ctx, extension, dateRange.from, dateRange.to)
+		files, err := c.searchRemainingPages(ctx, extension, from, to, first)
 		if err != nil {
 			return err
 		}
-		if err := onRange(i+1, len(ranges), dateRange.from, dateRange.to, files); err != nil {
-			return err
-		}
+		return onRange(from, to, files)
 	}
-	return nil
-}
-
-// formatScanDuration expresses the interval using calendar months, followed by
-// the remaining days and clock units. A month is measured from the start date,
-// avoiding an arbitrary fixed number of days per month.
-func formatScanDuration(start, end time.Time) string {
-	if !end.After(start) {
-		return "0s"
-	}
-	months := (end.Year()-start.Year())*12 + int(end.Month()-start.Month())
-	monthEnd := start.AddDate(0, months, 0)
-	if monthEnd.After(end) {
-		months--
-		monthEnd = start.AddDate(0, months, 0)
-	}
-	remaining := end.Sub(monthEnd)
-	days := int(remaining / (24 * time.Hour))
-	remaining -= time.Duration(days) * 24 * time.Hour
-	hours := int(remaining / time.Hour)
-	remaining -= time.Duration(hours) * time.Hour
-	minutes := int(remaining / time.Minute)
-	remaining -= time.Duration(minutes) * time.Minute
-	seconds := int(remaining / time.Second)
-
-	parts := make([]string, 0, 5)
-	for _, unit := range []struct {
-		value  int
-		suffix string
-	}{{months, "M"}, {days, "d"}, {hours, "h"}, {minutes, "m"}, {seconds, "s"}} {
-		if unit.value != 0 {
-			parts = append(parts, fmt.Sprintf("%d%s", unit.value, unit.suffix))
-		}
-	}
-	if len(parts) == 0 {
-		return "0s"
-	}
-	return strings.Join(parts, "")
+	return searchRange(start, cutoff-1)
 }
 
 const (
-	searchPageSize        = 100
+	searchPageSize = 100
+	// searchRangeSplitCount deja margen bajo el tope de unos 10.000 resultados.
 	searchRangeSplitCount = 9000
+	// searchRangeMinSeconds es el rango más corto que se puede dividir.
+	searchRangeMinSeconds = 60 * 60
 )
 
-func (c *Client) countSearchResults(ctx context.Context, extension string, minDate, maxDate int) (int, bool, error) {
+// searchPage es una página de resultados, del mensaje más nuevo al más antiguo.
+type searchPage struct {
+	messages []tg.MessageClass
+	count    int  // total de resultados del rango según Telegram
+	exact    bool // Telegram da count por exacto
+}
+
+// searchPage pide los resultados del rango anteriores al mensaje offsetID, o
+// los más nuevos si es 0. Amplía el rango un segundo por cada lado porque
+// Telegram describe min_date y max_date como excluyentes: así no se pierden los
+// mensajes del límite entre dos rangos.
+func (c *Client) searchPage(ctx context.Context, extension string, from, to, offsetID int) (searchPage, error) {
+	minDate, maxDate := from-1, to+1
 	result, err := retryFloodWait(ctx, c.cfg.SyncFloodWaitMax, 0, extension, func() (tg.MessagesMessagesClass, error) {
-		return logTelegramRequest("messages.search.count", []any{"extension", extension, "min_date", minDate, "max_date", maxDate}, func() (tg.MessagesMessagesClass, error) {
+		return logTelegramRequest("messages.search", []any{"extension", extension, "min_date", minDate, "max_date", maxDate, "offset_id", offsetID, "limit", searchPageSize}, func() (tg.MessagesMessagesClass, error) {
 			return c.rawAPI.MessagesSearch(ctx, &tg.MessagesSearchRequest{
 				Peer: c.peer, Q: extension, Filter: &tg.InputMessagesFilterDocument{},
-				MinDate: minDate, MaxDate: maxDate, Limit: 0,
+				MinDate: minDate, MaxDate: maxDate,
+				OffsetID: offsetID, Limit: searchPageSize,
 			})
 		})
 	})
 	if err != nil {
-		return 0, false, fmt.Errorf("error contando documentos con extensión %s: %w", extension, err)
+		return searchPage{}, fmt.Errorf("error buscando documentos con extensión %s: %w", extension, err)
 	}
 	switch response := result.(type) {
-	case *tg.MessagesMessagesSlice:
-		return response.Count, true, nil
-	case *tg.MessagesChannelMessages:
-		return response.Count, true, nil
 	case *tg.MessagesMessages:
-		return len(response.Messages), true, nil
+		return searchPage{messages: response.Messages, count: len(response.Messages), exact: true}, nil
+	case *tg.MessagesMessagesSlice:
+		return searchPage{messages: response.Messages, count: response.Count, exact: !response.Inexact}, nil
+	case *tg.MessagesChannelMessages:
+		return searchPage{messages: response.Messages, count: response.Count, exact: !response.Inexact}, nil
 	default:
-		return 0, false, nil
+		return searchPage{}, fmt.Errorf("respuesta inesperada al buscar documentos con extensión %s: %T", extension, result)
 	}
 }
 
-func (c *Client) searchFilesInDateRange(ctx context.Context, extension string, minDate, maxDate int) ([]*model.FileItem, error) {
+// searchRemainingPages reúne los ficheros de la primera página de un rango y de
+// todas las siguientes.
+func (c *Client) searchRemainingPages(ctx context.Context, extension string, from, to int, page searchPage) ([]*model.FileItem, error) {
 	var files []*model.FileItem
-	offsetID := 0
+	received := 0
 	seenOffsets := make(map[int]struct{})
-	for {
-		result, err := retryFloodWait(ctx, c.cfg.SyncFloodWaitMax, 0, extension, func() (tg.MessagesMessagesClass, error) {
-			return logTelegramRequest("messages.search", []any{"extension", extension, "min_date", minDate, "max_date", maxDate, "offset_id", offsetID, "limit", searchPageSize}, func() (tg.MessagesMessagesClass, error) {
-				return c.rawAPI.MessagesSearch(ctx, &tg.MessagesSearchRequest{
-					Peer: c.peer, Q: extension, Filter: &tg.InputMessagesFilterDocument{},
-					MinDate: minDate, MaxDate: maxDate,
-					OffsetID: offsetID, Limit: searchPageSize,
-				})
-			})
-		})
-		if err != nil {
-			return nil, err
-		}
-
-		var messages []tg.MessageClass
-		switch response := result.(type) {
-		case *tg.MessagesMessages:
-			messages = response.Messages
-		case *tg.MessagesMessagesSlice:
-			messages = response.Messages
-		case *tg.MessagesChannelMessages:
-			messages = response.Messages
-		}
-		if len(messages) == 0 {
-			break
-		}
-
-		lastMessageID := 0
-		for _, messageClass := range messages {
+	for len(page.messages) > 0 {
+		offsetID := 0
+		for _, messageClass := range page.messages {
 			message, ok := messageClass.(*tg.Message)
 			if !ok {
 				continue
 			}
-			// Search results are newest-first; continue from the oldest ID in
-			// the page, even when the server returns fewer than the requested limit.
-			lastMessageID = message.ID
-			file := c.fileFromSearchMessage(message, extension)
-			if file != nil {
+			// La página siguiente continúa desde el mensaje más antiguo de esta.
+			offsetID = message.ID
+			if file := c.fileFromMessage(message); file != nil && strings.EqualFold(filepath.Ext(file.FileName), extension) {
 				files = append(files, file)
 			}
 		}
-		if lastMessageID == 0 {
+		if offsetID == 0 {
 			return nil, fmt.Errorf("búsqueda de %s devolvió una página sin mensajes paginables", extension)
 		}
-		slog.Debug("Página de búsqueda recibida", "extension", extension, "min_date", minDate, "max_date", maxDate, "messages", len(messages), "files", len(files), "oldest_message_id", lastMessageID)
-		if _, repeated := seenOffsets[lastMessageID]; repeated {
-			return nil, fmt.Errorf("paginación de búsqueda de %s estancada en offset_id=%d", extension, lastMessageID)
+		received += len(page.messages)
+		if _, repeated := seenOffsets[offsetID]; repeated {
+			return nil, fmt.Errorf("paginación de búsqueda de %s estancada en offset_id=%d", extension, offsetID)
 		}
-		seenOffsets[lastMessageID] = struct{}{}
-		offsetID = lastMessageID
+		seenOffsets[offsetID] = struct{}{}
+
+		// Telegram puede devolver páginas incompletas a mitad de la búsqueda, y
+		// parar antes de tiempo quitaría ficheros del montaje. Solo se da por
+		// terminada si además ya ha llegado el total; si no, se sigue hasta
+		// recibir una página vacía.
+		if len(page.messages) < searchPageSize && page.exact && received >= page.count {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var err error
+		if page, err = c.searchPage(ctx, extension, from, to, offsetID); err != nil {
+			return nil, err
+		}
 	}
 	return files, nil
 }
 
-func (c *Client) fileFromSearchMessage(message *tg.Message, extension string) *model.FileItem {
-	if message.Media == nil {
-		return nil
-	}
-	docMedia, ok := message.Media.(*tg.MessageMediaDocument)
-	if !ok || docMedia.Document == nil {
-		return nil
-	}
-	doc, ok := docMedia.Document.(*tg.Document)
-	if !ok {
-		return nil
-	}
-
-	fileName := ""
-	for _, attr := range doc.Attributes {
-		if filename, ok := attr.(*tg.DocumentAttributeFilename); ok {
-			fileName = filename.FileName
-			break
-		}
-	}
-	if fileName == "" || !c.cfg.IsExtensionIncluded(fileName) || !strings.EqualFold(filepath.Ext(fileName), extension) {
-		return nil
-	}
-
-	topicID := 0
-	if reply, ok := message.ReplyTo.(*tg.MessageReplyHeader); ok {
-		topicID = reply.ReplyToTopID
-		if topicID == 0 {
-			topicID = reply.ReplyToMsgID
-		}
-	}
-	if topicID == 0 {
-		// A topic's root message is itself the topic identifier.
-		topicID = message.ID
-	}
-	return &model.FileItem{
-		ID: doc.ID, AccessHash: doc.AccessHash, FileReference: doc.FileReference,
-		MessageID: message.ID, TopicID: topicID, FileName: fileName,
-		FileSize: doc.Size, MimeType: doc.MimeType, DCID: doc.DCID,
-		Date: time.Unix(int64(doc.Date), 0),
-	}
-}
+// unixTime convierte una fecha de Telegram.
+func unixTime(seconds int) time.Time { return time.Unix(int64(seconds), 0) }
 
 // isCancellation indica si err procede de la cancelación de un contexto. Un
 // vencimiento (DeadlineExceeded) no cuenta: puede ser un timeout real de la

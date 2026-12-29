@@ -16,6 +16,7 @@ import (
 
 	"github.com/rapejim/sgmount/internal/cache"
 	"github.com/rapejim/sgmount/internal/floodwait"
+	"github.com/rapejim/sgmount/internal/logging"
 	"github.com/rapejim/sgmount/internal/model"
 	"github.com/rapejim/sgmount/internal/stream"
 )
@@ -126,17 +127,17 @@ func (r *RootNode) Readdir(ctx context.Context) (gofuse.DirStream, syscall.Errno
 // Lookup busca una carpeta de tema (o, en modo movies, una película suelta)
 // por su nombre visible.
 func (r *RootNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*gofuse.Inode, syscall.Errno) {
-	slog.Debug("Búsqueda FUSE en la raíz", "name", name, "content_type", map[bool]string{true: "movies", false: "shows"}[r.movieMode])
+	logging.Verbose("Búsqueda FUSE en la raíz", "name", name, "content_type", map[bool]string{true: "movies", false: "shows"}[r.movieMode])
 	if r.movieMode {
 		if file, ok := r.metaStore.LookupRootFile(name); ok {
-			slog.Debug("Archivo encontrado en raíz plana", "name", name, "file_id", file.ID)
+			logging.Verbose("Archivo encontrado en raíz plana", "name", name, "file_id", file.ID)
 			return r.newFileInode(ctx, file, out)
 		}
 	}
 
 	topic, ok := r.metaStore.GetTopicByName(name)
 	if !ok {
-		slog.Debug("Tema no encontrado en caché FUSE", "name", name)
+		logging.Verbose("Tema no encontrado en caché FUSE", "name", name)
 		return nil, syscall.ENOENT
 	}
 
@@ -225,10 +226,10 @@ func (tn *TopicNode) Readdir(ctx context.Context) (gofuse.DirStream, syscall.Err
 
 // Lookup busca un archivo del tema por su nombre visible.
 func (tn *TopicNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*gofuse.Inode, syscall.Errno) {
-	slog.Debug("Búsqueda FUSE de archivo", "topic_id", tn.topic.ID, "topic", tn.topic.Title, "name", name)
+	logging.Verbose("Búsqueda FUSE de archivo", "topic_id", tn.topic.ID, "topic", tn.topic.Title, "name", name)
 	fileItem, ok := tn.metaStore.GetFileByNameInTopic(tn.topic.ID, name)
 	if !ok {
-		slog.Debug("Archivo no encontrado en tema", "topic_id", tn.topic.ID, "name", name)
+		logging.Verbose("Archivo no encontrado en tema", "topic_id", tn.topic.ID, "name", name)
 		return nil, syscall.ENOENT
 	}
 
@@ -277,7 +278,7 @@ var _ = (gofuse.NodeGetattrer)((*FileNode)(nil))
 
 // Getattr reporta tamaño y permisos para stat y ffprobe de Plex.
 func (fn *FileNode) Getattr(ctx context.Context, fh gofuse.FileHandle, out *fuse.AttrOut) syscall.Errno {
-	slog.Debug("Consulta de atributos FUSE", "file_name", fn.file.FileName, "file_id", fn.file.ID, "size", fn.file.FileSize)
+	logging.Verbose("Consulta de atributos FUSE", "file_name", fn.file.FileName, "file_id", fn.file.ID, "size", fn.file.FileSize)
 	out.Mode = fuse.S_IFREG | fn.modes.File
 	out.Size = uint64(fn.file.FileSize)
 	out.Ino = uint64(fn.file.ID)
@@ -354,7 +355,7 @@ func (fh *FileHandle) Read(ctx context.Context, dest []byte, off int64) (result 
 			result, errno = nil, syscall.EIO
 		}
 	}()
-	slog.Debug("Petición de lectura FUSE", "offset", off, "requested_bytes", len(dest))
+	logging.Verbose("Petición de lectura FUSE", "offset", off, "requested_bytes", len(dest))
 	n, err := fh.reader.ReadAtAccess(ctx, dest, off, fh.access)
 	if err != nil && n == 0 {
 		if errors.Is(err, floodwait.ErrExceeded) {
@@ -365,7 +366,7 @@ func (fh *FileHandle) Read(ctx context.Context, dest []byte, off int64) (result 
 		}
 		return nil, readErrno(err)
 	}
-	slog.Debug("Lectura FUSE completada", "offset", off, "requested_bytes", len(dest), "read_bytes", n, "duration", time.Since(started), "err", err)
+	logging.Verbose("Lectura FUSE completada", "offset", off, "requested_bytes", len(dest), "read_bytes", n, "duration", time.Since(started), "err", err)
 	return fuse.ReadResultData(dest[:n]), 0
 }
 

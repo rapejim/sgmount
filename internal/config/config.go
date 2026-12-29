@@ -20,6 +20,8 @@ type Config struct {
 	CacheSizeMB int
 	ContentType string
 	DebugLogs   bool
+	// VerboseLogs añade a DebugLogs el detalle de cada lectura; lo incluye.
+	VerboseLogs bool
 	FileUID     uint32
 	FileGID     uint32
 	// Permisos del montaje. Por defecto 0440/0550: solo leen el
@@ -132,6 +134,7 @@ func LoadFromEnv() (*Config, error) {
 	cfg.MaxDownloads = cfg.intEnv("MAX_CONCURRENT_DOWNLOADS", 8, 1, 64)
 	cfg.MediaServers = cfg.boolEnv("TELEGRAM_MEDIA_SERVERS", true)
 	cfg.DebugLogs = cfg.boolEnv("DEBUG_LOGS", false)
+	cfg.VerboseLogs = cfg.boolEnv("VERBOSE_LOGS", false)
 	cfg.FileUID = cfg.uint32Env("PUID")
 	cfg.FileGID = cfg.uint32Env("PGID")
 	cfg.ContentType = strings.ToLower(getEnvOrDefault("CONTENT_TYPE", "shows"))
@@ -201,7 +204,7 @@ func LoadFromEnv() (*Config, error) {
 	}
 
 	// 5. Intervalo de Polling
-	cfg.PollInterval = time.Duration(cfg.intEnv("POLL_INTERVAL_MINUTES", 30, 1, 1440)) * time.Minute
+	cfg.PollInterval = time.Duration(cfg.intEnv("POLL_INTERVAL_MINUTES", 5, 1, 1440)) * time.Minute
 
 	// 6. Tamaño de chunk: el máximo que admite upload.getFile por petición.
 	cfg.ChunkSize = ChunkSize
@@ -495,4 +498,20 @@ func (c *Config) uint32Env(key string) uint32 {
 		c.warnIfSet(key)
 	}
 	return uint32(i)
+}
+
+// LibraryKey identifica lo que decide qué ficheros forman la biblioteca. Si
+// cambia, el índice guardado no sirve de base y hay que rehacerlo.
+func (c *Config) LibraryKey() string {
+	topicIDs := make([]int, 0, len(c.ExcludeTopicIDs))
+	for id := range c.ExcludeTopicIDs {
+		topicIDs = append(topicIDs, id)
+	}
+	sort.Ints(topicIDs)
+	topicNames := make([]string, 0, len(c.ExcludeTopicNames))
+	for name := range c.ExcludeTopicNames {
+		topicNames = append(topicNames, name)
+	}
+	sort.Strings(topicNames)
+	return fmt.Sprintf("%d|%s|%q|%v|%q", c.ChatID, c.ContentType, c.IncludedExtensions(), topicIDs, topicNames)
 }
