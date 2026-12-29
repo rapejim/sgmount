@@ -204,7 +204,7 @@ func LoadFromEnv() (*Config, error) {
 	}
 
 	// 5. Intervalo de Polling
-	cfg.PollInterval = time.Duration(cfg.intEnv("POLL_INTERVAL_MINUTES", 30, 1, 1440)) * time.Minute
+	cfg.PollInterval = time.Duration(cfg.intEnv("POLL_INTERVAL_MINUTES", 5, 1, 1440)) * time.Minute
 
 	// 6. Tamaño de chunk: el máximo que admite upload.getFile por petición.
 	cfg.ChunkSize = ChunkSize

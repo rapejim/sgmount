@@ -22,7 +22,7 @@ func TestValidationWarnings(t *testing.T) {
 		{"MAX_CONCURRENT_DOWNLOADS", "4", func(c *Config) bool { return c.MaxDownloads == 4 }, false},
 		{"MAX_CONCURRENT_DOWNLOADS", "0", func(c *Config) bool { return c.MaxDownloads == 8 }, true},
 		{"MAX_CONCURRENT_DOWNLOADS", "100", func(c *Config) bool { return c.MaxDownloads == 8 }, true},
-		{"POLL_INTERVAL_MINUTES", "0", func(c *Config) bool { return c.PollInterval == 30*time.Minute }, true},
+		{"POLL_INTERVAL_MINUTES", "0", func(c *Config) bool { return c.PollInterval == 5*time.Minute }, true},
 		{"TELEGRAM_MEDIA_SERVERS", "", func(c *Config) bool { return c.MediaServers }, false},
 		{"TELEGRAM_MEDIA_SERVERS", "false", func(c *Config) bool { return !c.MediaServers }, false},
 		{"TELEGRAM_MEDIA_SERVERS", "true", func(c *Config) bool { return c.MediaServers }, true},
@@ -44,7 +44,7 @@ func TestValidationWarnings(t *testing.T) {
 		{"INCLUDE_EXTENSIONS", ".mkv,.mp4", func(c *Config) bool { return c.IncludeExtensions[".mp4"] }, false},
 		{"FILE_MODE", "0440", func(c *Config) bool { return c.FileMode == 0440 }, true},
 		{"FILE_MODE", "0444", func(c *Config) bool { return c.FileMode == 0444 }, false},
-		{"POLL_INTERVAL_MINUTES", "30", func(c *Config) bool { return c.PollInterval == 30*time.Minute }, true},
+		{"POLL_INTERVAL_MINUTES", "5", func(c *Config) bool { return c.PollInterval == 5*time.Minute }, true},
 		{"EXCLUDE_TOPIC_IDS", "1, x, 3", func(c *Config) bool {
 			return c.ExcludeTopicIDs[1] && c.ExcludeTopicIDs[3] && len(c.ExcludeTopicIDs) == 2
 		}, true},

@@ -300,7 +300,7 @@ func TestInterruptedFullSyncIsRepeated(t *testing.T) {
 	requireCalls(t, g, "temas", "búsqueda", "cambios")
 }
 
-func TestFailedCycleIsRetriedSooner(t *testing.T) {
+func TestNextCycleDelay(t *testing.T) {
 	flood := &floodwait.Error{Wait: time.Hour}
 	for _, tc := range []struct {
 		interval, want time.Duration
@@ -309,7 +309,8 @@ func TestFailedCycleIsRetriedSooner(t *testing.T) {
 		{time.Hour, time.Hour, nil},
 		{time.Hour, failedCycleRetry, errors.New("conexión perdida")},
 		{time.Minute, time.Minute, errors.New("conexión perdida")},
-		{time.Hour, time.Hour, flood},
+		{2 * time.Hour, 2 * time.Hour, flood},
+		{5 * time.Minute, time.Hour, fmt.Errorf("fallo obteniendo temas: %w", flood)},
 	} {
 		if got := nextCycleDelay(tc.interval, tc.err); got != tc.want {
 			t.Fatalf("nextCycleDelay(%s, %v) = %s, se esperaba %s", tc.interval, tc.err, got, tc.want)
