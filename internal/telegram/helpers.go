@@ -163,6 +163,7 @@ func (c *Client) runHelper(ctx context.Context, onReady func() error) error {
 	c.client = telegram.NewClient(c.cfg.APIID, c.cfg.APIHash, opts)
 	return c.client.Run(ctx, func(ctx context.Context) error {
 		c.rawAPI = tg.NewClient(c.client)
+		c.useFileServers(c.client)
 		if _, err := c.client.Auth().Bot(ctx, c.cfg.BotTokens[0]); err != nil {
 			return fmt.Errorf("autenticación del bot: %w", err)
 		}
@@ -476,7 +477,7 @@ func (c *Client) getFileWithTimeout(ctx context.Context, file *model.FileItem, p
 		slog.Warn("Telegram tarda en responder a la descarga de un chunk", "file", file.FileName, "part", partIndex, "quien", c.downloaderName(), "esperando", time.Since(started).Round(time.Second))
 	})
 	defer slow.Stop()
-	res, err := logTelegramRequest("upload.getFile", []any{"file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "attempt", attempt}, func() (tg.UploadFileClass, error) { return c.rawAPI.UploadGetFile(reqCtx, req) })
+	res, err := logTelegramRequest("upload.getFile", []any{"file_name", file.FileName, "file_id", file.ID, "part_index", partIndex, "attempt", attempt}, func() (tg.UploadFileClass, error) { return c.uploadGetFile(reqCtx, file.DCID, req) })
 	if err != nil && ctx.Err() == nil && errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
 		slog.Warn("Telegram no respondió a la descarga de un chunk; se cancela y se reintenta", "file", file.FileName, "part", partIndex, "quien", c.downloaderName(), "tiempo_maximo", chunkRequestTimeout)
 		return nil, fmt.Errorf("%w (%s): %v", errChunkTimeout, chunkRequestTimeout, err)

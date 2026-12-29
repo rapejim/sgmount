@@ -210,20 +210,16 @@ Si falta algún permiso, sgmount no arranca y el log indica la carpeta o el fich
 
 ## Despliegue en Unraid
 
-La plantilla de Community Applications está en [`unraid/sgmount.xml`](unraid/sgmount.xml). Para instalarla, añade la URL sin procesar de ese archivo como repositorio de plantillas en Community Applications y busca `sgmount`:
+sgmount está en **Community Applications**. En la pestaña *Apps* de Unraid, busca `sgmount`, pulsa *Install* y rellena la plantilla. Ten preparadas antes las carpetas (paso 1) y la sesión (paso 3), porque el contenedor las necesita para arrancar.
 
-```text
-https://raw.githubusercontent.com/rapejim/sgmount/main/unraid/sgmount.xml
-```
-
-1. **Carpetas:** la plantilla enlaza la carpeta padre elegida (*Mount parent folder*) a `/mnt/host` en lectura/escritura con propagación `rshared`, y el montaje aparece en su subcarpeta `media`: con el valor inicial, `/mnt/user/sgmount/media`. Esa carpeta padre debe ser exclusiva de sgmount (no uses `/mnt/user` directamente). La caché se guarda en `/mnt/user/appdata/sgmount/cache`. El proceso corre como `99:100`, así que la carpeta padre, la de caché y la de secretos deben pertenecer a `99:100`.
+1. **Carpetas:** la plantilla enlaza la carpeta padre elegida (*Mount parent folder*) a `/mnt/host` en lectura/escritura con propagación `rshared`, y el montaje aparece en su subcarpeta `media`: con el valor inicial, `/mnt/user/sgmount/media`. Esa carpeta padre debe ser exclusiva de sgmount (no uses `/mnt/user` directamente). Para que la subcarpeta tenga otro nombre, pon en *Mount path (inside the container)*, en la vista avanzada, una ruta como `/mnt/host/telegram`. La caché se guarda en `/mnt/user/appdata/sgmount/cache`. El proceso corre como `99:100`, así que la carpeta padre, la de caché y la de secretos deben pertenecer a `99:100`.
 2. **Credenciales:** rellena `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` y `TELEGRAM_CHAT_ID`.
 3. **Sesión:** la plantilla monta en solo lectura la carpeta de secretos (`/mnt/user/appdata/sgmount/secrets` → `/secrets`). Guarda en ella la sesión en un fichero `telegram_session` con permisos `0600` (ver [Generación de la sesión](#generación-de-la-sesión-de-usuario)) y pon `/secrets/telegram_session` en *Telegram user session file*.
 4. *Opcional:* guarda los tokens de los [bots ayudantes](#bots-ayudantes) en `/secrets/telegram_bot_tokens` y pon esa ruta en *Helper bot tokens file*.
-5. **`PUID` y `PGID`:** propietario y grupo que FUSE reporta para los archivos montados. La plantilla propone `99` (`nobody`) y `100` (`users`), los habituales en Unraid; cámbialos si tu Plex usa otros.
-6. **Plex:** en su contenedor, enlaza `/mnt/user/sgmount/media` con *Access Mode* **Read Only - Slave**.
+5. **`PUID` y `PGID`:** propietario y grupo que FUSE reporta para los archivos montados. La plantilla propone `99` (`nobody`) y `100` (`users`), los habituales en Unraid; cámbialos si la aplicación que lee el montaje (Plex, Jellyfin...) usa otros.
+6. **Plex, Jellyfin u otra aplicación:** en su contenedor, enlaza `/mnt/user/sgmount/media` con *Access Mode* **Read Only - Slave**.
 
-La plantilla usa `rapejim/sgmount:latest` (la última release; ver [Versiones e imágenes publicadas](#versiones-e-imágenes-publicadas)) y ya incluye lo necesario para FUSE (`/dev/fuse`, `SYS_ADMIN` y `apparmor:unconfined`).
+La [plantilla](unraid/sgmount.xml) usa `rapejim/sgmount:latest` (la última release; ver [Versiones e imágenes publicadas](#versiones-e-imágenes-publicadas)) y ya incluye lo necesario para FUSE (`/dev/fuse`, `SYS_ADMIN` y `apparmor:unconfined`).
 
 ---
 
@@ -304,6 +300,7 @@ Solo hace falta tocarlas para adaptar sgmount a un entorno concreto (rutas, perm
 | `DIR_MODE` | `0550` | Permisos (octal) de las carpetas del montaje. Con `PUID` y `PGID` a `0` el valor por defecto es `0555`. |
 | `PREFETCH_CHUNKS` | `16` | Máximo de chunks (de 1 MB) contiguos a precargar (0–64). Solo se precarga cuando un descriptor lleva al menos 2 chunks leídos seguidos, y la ventana crece con la racha hasta este valor: las lecturas aleatorias (como las de ffprobe al escanear) no precargan. |
 | `MAX_CONCURRENT_DOWNLOADS` | `8` | Máximo de descargas de chunks simultáneas de todo el proceso (1–64). La precarga deja libre la cuarta parte de los huecos (al menos uno) para las lecturas y reparte el resto entre los ficheros que precargan a la vez; con `1` no hay precarga. Cada bot ayudante descarga un chunk a la vez, así que subirlo ayuda sobre todo si añades bots (unas dos veces el número de cuentas). |
+| `TELEGRAM_MEDIA_SERVERS` | `true` | Descarga por los servidores que Telegram dedica a ficheros, sin el límite de velocidad de los normales. Si tu cuenta no tiene ninguno donde está el fichero, o fallan, se usan los normales. Con `false` se usan siempre los normales. |
 | `READ_FLOOD_WAIT_MAX_SECONDS` | `60` | Segundos que una lectura puede esperar si Telegram limita las descargas (`FLOOD_WAIT`). Si Telegram pide esperar más, la lectura falla con un error de E/S en lugar de dejar el montaje colgado. Con `0` falla en el acto (0–3600). La precarga nunca espera. |
 | `SYNC_FLOOD_WAIT_MAX_SECONDS` | `900` | Segundos que la sincronización puede esperar por `FLOOD_WAIT` en cada petición. Si se superan, la sincronización se interrumpe y el siguiente ciclo continúa donde se quedó (0–86400). |
 | `DEBUG_LOGS` | `false` | Con `true`, muestra trazas detalladas de llamadas MTProto, lecturas FUSE y transferencia de chunks. Sin activarlo, las lecturas que tardan 10 s o más ya se registran en WARN (`Lectura atascada` y `Lectura lenta`), y cada 15 minutos con actividad se registra un `Resumen de descargas de Telegram`. |
