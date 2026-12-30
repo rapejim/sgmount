@@ -175,7 +175,7 @@ func (r *RootNode) newFileInode(ctx context.Context, file *model.FileItem, out *
 
 func (r *RootNode) newFileNode(file *model.FileItem) *FileNode {
 	return &FileNode{
-		file: file, chunkSize: r.chunkSize, prefetchChunks: r.prefetchChunks,
+		file: file, metaStore: r.metaStore, chunkSize: r.chunkSize, prefetchChunks: r.prefetchChunks,
 		chunkCache: r.chunkCache, fetcher: r.fetcher, prefetchParallelism: r.prefetchParallelism,
 		modes: r.modes, limiter: r.limiter,
 	}
@@ -240,6 +240,7 @@ func (tn *TopicNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut
 
 	fileNode := &FileNode{
 		file:                fileItem,
+		metaStore:           tn.metaStore,
 		chunkSize:           tn.chunkSize,
 		prefetchChunks:      tn.prefetchChunks,
 		chunkCache:          tn.chunkCache,
@@ -258,9 +259,14 @@ func (tn *TopicNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut
 }
 
 // FileNode representa un archivo multimedia virtual respaldado por Telegram.
+//
+// go-fuse conserva el mismo nodo mientras el kernel recuerde el inodo, aunque
+// Lookup cree otro. Entretanto el documento puede pasar a otro mensaje, y los
+// datos del anterior dejan de servir para descargarlo: por eso cada apertura
+// consulta en metaStore los vigentes.
 type FileNode struct {
 	gofuse.Inode
-	file                *model.FileItem
+	metaStore           *cache.MetadataStore
 	chunkSize           int
 	prefetchChunks      int
 	chunkCache          *cache.MemoryChunkCache
@@ -269,8 +275,21 @@ type FileNode struct {
 	modes               Modes
 	limiter             *stream.Limiter
 
-	readerMu sync.Mutex
-	reader   fileReader
+	mu     sync.Mutex // protege file y reader
+	file   *model.FileItem
+	reader fileReader // lee file; nil hasta la primera apertura
+}
+
+// currentLocked devuelve los datos vigentes del fichero. Si ya no se publica,
+// conserva los últimos conocidos. Se llama con mu tomado.
+func (fn *FileNode) currentLocked() *model.FileItem {
+	if file, ok := fn.metaStore.PublishedFile(fn.file.ID); ok && file != fn.file {
+		// Los descriptores abiertos siguen con su lector; la caché de chunks es
+		// común, así que el nuevo no repite descargas.
+		fn.file = file
+		fn.reader = nil
+	}
+	return fn.file
 }
 
 var _ = (gofuse.NodeOpener)((*FileNode)(nil))
@@ -278,24 +297,29 @@ var _ = (gofuse.NodeGetattrer)((*FileNode)(nil))
 
 // Getattr reporta tamaño y permisos para stat y ffprobe de Plex.
 func (fn *FileNode) Getattr(ctx context.Context, fh gofuse.FileHandle, out *fuse.AttrOut) syscall.Errno {
-	logging.Verbose("Consulta de atributos FUSE", "file_name", fn.file.FileName, "file_id", fn.file.ID, "size", fn.file.FileSize)
+	fn.mu.Lock()
+	file := fn.currentLocked()
+	fn.mu.Unlock()
+	logging.Verbose("Consulta de atributos FUSE", "file_name", file.FileName, "file_id", file.ID, "size", file.FileSize)
 	out.Mode = fuse.S_IFREG | fn.modes.File
-	out.Size = uint64(fn.file.FileSize)
-	out.Ino = uint64(fn.file.ID)
-	out.SetTimes(&fn.file.Date, &fn.file.Date, nil)
+	out.Size = uint64(file.FileSize)
+	out.Ino = uint64(file.ID)
+	out.SetTimes(&file.Date, &file.Date, nil)
 	return 0
 }
 
 // Open prepara el descriptor de lectura para el archivo.
 func (fn *FileNode) Open(ctx context.Context, flags uint32) (gofuse.FileHandle, uint32, syscall.Errno) {
-	slog.Debug("Apertura de archivo FUSE", "file_name", fn.file.FileName, "file_id", fn.file.ID, "flags", flags)
-	fn.readerMu.Lock()
+	fn.mu.Lock()
+	file := fn.currentLocked()
 	if fn.reader == nil {
-		fn.reader = fn.newReader()
+		fn.reader = fn.newReader(file)
 	}
-	fn.readerMu.Unlock()
+	reader := fn.reader
+	fn.mu.Unlock()
+	slog.Debug("Apertura de archivo FUSE", "file_name", file.FileName, "file_id", file.ID, "flags", flags)
 
-	return &FileHandle{reader: fn.reader, access: &stream.Access{}}, fuse.FOPEN_KEEP_CACHE, 0
+	return &FileHandle{reader: reader, access: &stream.Access{}}, fuse.FOPEN_KEEP_CACHE, 0
 }
 
 // fileReader es lo que necesita FileHandle: un FileReader o, para el interior de
@@ -304,12 +328,12 @@ type fileReader interface {
 	ReadAtAccess(ctx context.Context, p []byte, offset int64, acc *stream.Access) (int, error)
 }
 
-func (fn *FileNode) newReader() fileReader {
-	if len(fn.file.Extents) == 0 {
-		return fn.newFileReader(fn.file)
+func (fn *FileNode) newReader(file *model.FileItem) fileReader {
+	if len(file.Extents) == 0 {
+		return fn.newFileReader(file)
 	}
 	reader := stream.NewExtentReader(fn.chunkSize, fn.prefetchChunks)
-	for _, ext := range fn.file.Extents {
+	for _, ext := range file.Extents {
 		reader.Add(fn.newFileReader(ext.File), ext.Offset, ext.Length)
 	}
 	return reader
