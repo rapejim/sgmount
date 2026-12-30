@@ -128,6 +128,9 @@ type MetadataStore struct {
 	topicEntries []TopicEntry
 	filesByName  map[int]map[string]*model.FileItem
 	fileEntries  map[int][]FileEntry
+	// Ficheros que se ven en el montaje, por ID (también los del interior de
+	// un zip partido).
+	publishedByID map[int64]*model.FileItem
 
 	// Índice de la raíz cuando no hay índice plano (tema 0): caché de otro
 	// modo de contenido publicada como movies. Se calcula la primera vez que
@@ -436,6 +439,16 @@ func (s *MetadataStore) GetFileByID(fileID int64) (*model.FileItem, bool) {
 	return f, ok
 }
 
+// PublishedFile devuelve el fichero que se ve en el montaje con ese ID, con los
+// datos de Telegram vigentes. Incluye los del interior de un zip partido.
+func (s *MetadataStore) PublishedFile(fileID int64) (*model.FileItem, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	f, ok := s.publishedByID[fileID]
+	return f, ok
+}
+
 // GetFileByNameInTopic busca un archivo por su nombre visible (saneado y
 // único, ver TopicFileEntries) dentro de un tema. El tema 0 es la raíz.
 func (s *MetadataStore) GetFileByNameInTopic(topicID int, fileName string) (*model.FileItem, bool) {
@@ -552,6 +565,7 @@ func (s *MetadataStore) rebuildNamesLocked() {
 
 	s.filesByName = make(map[int]map[string]*model.FileItem, len(s.filesByTopic))
 	s.fileEntries = make(map[int][]FileEntry, len(s.filesByTopic))
+	s.publishedByID = make(map[int64]*model.FileItem)
 	for topicID, files := range s.filesByTopic {
 		// En la raíz (modo movies) los archivos comparten directorio con las
 		// carpetas de tema: no pueden tomar un nombre de carpeta.
@@ -563,6 +577,7 @@ func (s *MetadataStore) rebuildNamesLocked() {
 		byName := make(map[string]*model.FileItem, len(entries))
 		for _, entry := range entries {
 			byName[entry.Name] = entry.File
+			s.publishedByID[entry.File.ID] = entry.File
 		}
 		s.filesByName[topicID] = byName
 		s.fileEntries[topicID] = entries
